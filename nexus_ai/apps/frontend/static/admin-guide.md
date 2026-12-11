@@ -2,42 +2,94 @@
 
 ## Access and roles
 
-Sign in with an account whose role is `admin` or `superuser` to open the administration panel. The API still checks permissions for every request; hiding admin UI controls is not an authorization boundary.
+Create the first administrator from the `nexus_ai` directory with
+`python manage_admin.py admin@example.com`. The command prompts for a password
+and promotes or creates that account as a verified superuser. Sign in at
+`/frontend/`; administrators are sent to the separate `/frontend/admin` page.
+The API validates permissions on every protected request.
 
-The Users panel can create regular accounts and delete existing accounts. New accounts are created through the normal signup endpoint and receive the default `user` role. The current user API does not provide an admin action to edit another user's profile or role.
+The Users panel can create regular accounts and review account activity,
+projects, media, credit history, payments, and subscriptions. User details also
+let administrators adjust credits, assign plans, and allow all active models or
+set a model allowlist.
+The overview summarizes active accounts, providers, models, and support messages
+awaiting a reply.
 
-Select **Details** for a user to review their account, credit ledger, payments, subscriptions, projects, prompts, and safe asset links. Project detail responses omit embedded image data and asset metadata.
+## Model configuration
 
-### Credits, access, payments, and plans
+In the Provider models card, upload a JSON object or a list of model objects.
+The `id` is the model key used by generation. Use `protocol: "gradio_queue"`
+and a public `base_url` for Gradio. `hosting_mode` can be `gradio` (direct) or
+`vastai` (on-demand Vast.ai). Re-uploading a model ID updates its configuration.
+The model's Edit action also exposes its full capabilities JSON.
 
-- **Adjust credits** accepts a positive grant or a negative deduction. Enter a reason; every adjustment is recorded in the ledger with the admin actor and an idempotency key.
-- **Model access** can allow all active models or restrict the account to selected model keys. Generation requests are checked server-side as well as in the Studio UI. An empty selection denies all models.
-- **Assign subscription plan** activates the selected plan, grants its configured period credits to the user's balance, and replaces any current active/trial subscription. Monthly and yearly end dates default to one month or one year from assignment; one-time plans do not expire automatically.
-- **Confirm manually** is available for pending credit purchases only. Verify payment with the payment provider before confirming; the confirmation adds credits exactly once and records which admin confirmed it. Subscription plans are assigned separately.
+The `base_url` can be changed through the associated Provider's Edit action; it
+is used by the generation worker. If several models share a `provider_key`,
+they share that endpoint. Without a `provider_key`, the importer creates a
+separate provider entry for the model.
 
-## Providers and models
+Never put credentials in the JSON file. Set a server-side environment variable
+and refer to its name with `api_token_env`. `auth_type` supports `none`,
+`bearer`, `token`, or `header`; header authentication may use `auth_header`.
+Uploads containing a non-empty `api_token` are rejected.
 
-1. Select **Add provider** and enter a stable provider key, display name, provider type, and service base URL.
-2. For authenticated services, put the **environment variable name** containing the credential in **API key environment variable**. Do not enter the key itself in the panel. Configure the secret on the application server and restart/reload the server if required by its deployment.
-3. Use **Add model** to register a model key and associate it with the provider. The model key is the value currently entered in the Studio's Model name field.
-4. Use **Edit** to update provider/model metadata, or **Delete** to remove a record. Deleting a provider can also remove related provider models.
-5. To price an active model, set its `capabilities.credit_rates` map. Rates are credits per generated second, for example `{"credit_rates":{"standard":"0.25","high":"0.4","ultra":"0.6"}}`. The Studio estimate multiplies the selected rate by seconds per scene and scene count. Existing `PROMPTING_MODEL_CREDIT_RATES` values remain a fallback for models without database pricing; scalar legacy rates apply to all qualities.
+Model configuration controls which settings appear in the Studio: resolutions,
+aspect ratios, durations, quality presets, languages, LoRAs, and feature flags.
+`input_fields` selects the values sent to Gradio. `defaults` provides model
+defaults; additional scalar defaults become editable controls. Reference-image
+limits and start/end frame support are enforced by the backend. Model visibility
+can be restricted per account from the user details panel.
 
-The current provider endpoints manage catalog records. They do not provision RunPod/Kaggle compute or, by themselves, connect a new provider to the video-generation worker. A worker adapter must support the provider's API protocol, resolve the configured environment variable, and map the model key before the provider can serve generation requests. See [example.txt](./example.txt) for configuration examples and that distinction.
+Configure Vast.ai from the **Vast.ai setup** section in the administration
+console. The API key is encrypted at rest using the application secret and is
+never returned to the browser. Choose a template hash or Docker image, then
+configure the GPU query, disk size, startup timeout, port, and container
+arguments. The launched image/template must start Gradio on that port.
+Reference images must be reachable by the worker; configure
+`MEDIA_PUBLIC_BASE_URL` to the public API origin.
 
-## Subscription plans
+## Credits and media
 
-Use **Add plan** or **Edit** to maintain plan details, billing interval, credit allowance, visibility, and generation limits. Slugs must be unique. Deleting plans may be blocked by related subscriptions; use the API's error message to identify those constraints.
+The estimate and initial reservation are 11 credits per generated output
+second, multiplied by scene duration. When a job finishes or is stopped, the
+reservation is settled against measured GPU uptime and unused credits are
+refunded. Worker count divides scenes into contiguous batches. Final-video
+assembly reserves and consumes a flat 20 credits. The final video is available
+to the project owner after assembly completes.
 
-## Studio controls
+The application stores user media under the configured media root, enforces a
+1 GiB per-user quota, and schedules deletion after 48 hours. Media is delivered
+through signed, owner-scoped URLs rather than a public static-file mount.
+`python start.py` starts the API, Redis, Celery worker, and Celery Beat together;
+service output is written to `logs/redis.log` and `logs/celery.log`. The API
+also starts managed services when run directly, and protects write endpoints
+with Redis-backed rate limits.
 
-- **Hide controls / Show controls** collapses the Studio sidebar. The sidebar stays fixed near the top while scrolling and can scroll internally when taller than the viewport.
-- Drag an asset from the sidebar library onto a scene, or use **Attach** with the scene selector.
-- **Pin** adds an asset to every current scene and automatically includes it in subsequently loaded scenes of that project. **Unpin** removes it from all scenes. Pins are held in browser memory and reset when switching projects or signing out.
-- Use the theme button in the header to switch between dark and light themes. The selection is saved in this browser.
-- The **Profile & credits** button opens account balance, lifetime credits, current plan, permitted models, and recent credit activity.
-- The left-side estimate updates from the selected model, quality, duration, and scene count. The backend recalculates the same estimate and enforces model access before reserving credits.
+Direct Gradio mode measures request wall time, which is an approximation and
+includes queue/network delay. Vast.ai mode measures the worker lease from
+readiness through teardown; exact GPU kernel time requires telemetry from the
+model host.
 
-## API failures
+## Studio
 
-Use **Refresh data** to retry loading admin tables. Individual API errors are shown in the affected table and in the notice above the cards. The backend remains authoritative: a missing permission, invalid field, duplicate key, or related-record constraint is reported rather than silently treated as a successful change.
+- Auto split detects numbered scenes, blank-line paragraphs, and otherwise
+  treats each non-empty line as a scene. The explicit Each line and Blank lines
+  modes are available as well.
+- Drop image files from your computer into the media library or onto a scene,
+  or use Attach. Set an image's role to reference, first frame, or last frame.
+  Pinning adds an image to all scenes in the current project; pins are stored
+  in the browser session.
+- Use the **Project & settings** and **Timeline** buttons to switch the left
+  sidebar; resize the clip grid to fit your workspace. **Profile** and **Media
+  library** share the right sidebar.
+- Prompt history includes text search, status filtering, and sorting. Projects
+  can be permanently deleted after confirmation; active generation must stop
+  first.
+- The profile panel shows measured GPU uptime and lets users contact support.
+  New support messages appear in the admin inbox and administrators can reply.
+- Use **Use last frame as next start** on a generated clip to capture its final
+  frame and upload it as the next scene's first-frame reference.
+- **Play all** plays available clips as a playlist. **Download clips** downloads
+  a ZIP of generated clips and any assembled video. **Create video · 20
+  credits** assembles a single downloadable video.
+- Generation status uses authenticated HTTP polling; WebSockets are optional.

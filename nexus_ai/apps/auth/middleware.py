@@ -1,7 +1,7 @@
 # apps/auth/middleware.py
 from uuid import UUID
 from starlette.middleware.base import BaseHTTPMiddleware
-from fastapi import Request
+from fastapi import HTTPException, Request
 from .models import User
 from .views import decode_token
 
@@ -24,7 +24,7 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
 
                     # Fetch user model instance and attach to request state
                     request.state.user = await User.filter(id=user_id, is_active=True).first()
-            except Exception:
+            except HTTPException:
                 request.state.user = None
 
         response = await call_next(request)

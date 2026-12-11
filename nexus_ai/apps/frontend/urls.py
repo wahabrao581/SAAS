@@ -23,6 +23,16 @@ async def history_page():
     return FileResponse(static_dir / "history.html")
 
 
+@router.get("/admin", include_in_schema=False)
+async def admin_page():
+    return FileResponse(static_dir / "admin.html")
+
+
+@router.get("/admin-console", include_in_schema=False)
+async def admin_console_page():
+    return FileResponse(static_dir / "admin-console.html")
+
+
 @router.get("/samples", include_in_schema=False)
 async def samples_page():
     return FileResponse(static_dir / "samples.html")
@@ -32,6 +42,7 @@ async def samples_page():
 async def frontend_asset(asset_name: str):
     assets = {
         "app.js": ("app.js", "text/javascript"),
+        "admin-gate.js": ("admin-gate.js", "text/javascript"),
         "styles.css": ("styles.css", "text/css"),
         "pages.js": ("pages.js", "text/javascript"),
         "admin-guide.md": ("admin-guide.md", "text/markdown"),

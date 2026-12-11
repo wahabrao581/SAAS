@@ -21,7 +21,7 @@ async def get_current_user(
 
     try:
         payload = decode_token(credentials.credentials)
-    except Exception:
+    except HTTPException:
         return None
 
     if not isinstance(payload, dict) or payload.get("type") != "access":

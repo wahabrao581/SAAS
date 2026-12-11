@@ -1,6 +1,8 @@
 
 import os
 
+import env_config  # noqa: F401
+
 from celery import Celery
 from celery.signals import worker_process_init, worker_process_shutdown
 
@@ -93,9 +95,25 @@ app.conf.update(
         "apps.subscriptions.celery",
         
         "apps.prompting.celery",
+
+        "apps.providers.celery",
         
     ),
 
+    beat_schedule={
+        "expire-credit-reservations-every-10-minutes": {
+            "task": "subscriptions.expire_reservations",
+            "schedule": 600.0,
+        },
+        "expire-subscriptions-hourly": {
+            "task": "subscriptions.expire_subscriptions",
+            "schedule": 3600.0,
+        },
+        "remove-expired-media-hourly": {
+            "task": "prompting.cleanup_expired_media",
+            "schedule": 3600.0,
+        },
+    },
 )
 
 
@@ -109,6 +127,8 @@ app.autodiscover_tasks(
         "apps.subscriptions",
         
         "apps.prompting",
+
+        "apps.providers",
         
     ],
     related_name="celery",

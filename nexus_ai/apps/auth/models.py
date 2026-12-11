@@ -127,3 +127,27 @@ class User(models.Model):
     @property
     def is_superuser(self):
         return self.role == UserRole.SUPERUSER.value
+
+
+class SupportMessage(models.Model):
+    id = fields.UUIDField(pk=True, default=uuid.uuid4)
+
+    user = fields.ForeignKeyField(
+        "models.User",
+        related_name="support_messages",
+        on_delete=fields.CASCADE,
+    )
+
+    message = fields.TextField()
+    admin_reply = fields.TextField(null=True)
+    status = fields.CharField(max_length=30, default="new")
+    created_at = fields.DatetimeField(auto_now_add=True)
+    updated_at = fields.DatetimeField(auto_now=True)
+
+    class Meta:
+        table = "support_messages"
+        ordering = ["-created_at"]
+        indexes = [
+            ("user", "created_at"),
+            ("status", "created_at"),
+        ]

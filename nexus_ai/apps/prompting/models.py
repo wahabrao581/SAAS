@@ -348,6 +348,12 @@ class GenerationJob(models.Model):
         default=0,
     )
 
+    gpu_seconds = fields.DecimalField(
+        max_digits=18,
+        decimal_places=4,
+        default=0,
+    )
+
     # Subscription app reservation UUID.
     credit_reservation_id = fields.UUIDField(
         null=True,
@@ -450,6 +456,12 @@ class VideoClip(models.Model):
     )
 
     actual_credits = fields.DecimalField(
+        max_digits=18,
+        decimal_places=4,
+        default=0,
+    )
+
+    gpu_seconds = fields.DecimalField(
         max_digits=18,
         decimal_places=4,
         default=0,

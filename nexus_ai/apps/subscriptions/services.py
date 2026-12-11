@@ -1,10 +1,11 @@
 
 from decimal import Decimal
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from datetime import datetime, timezone, timedelta
 
 from tortoise.transactions import in_transaction
+from tortoise.exceptions import IntegrityError
 
 from .models import (
     CreditAccount,
@@ -134,7 +135,7 @@ async def reserve_credits(
     amount: Decimal,
     reference_id: str,
     idempotency_key: str,
-    expires_minutes: int = 120,
+    expires_minutes: int = 1440,
     metadata: dict | None = None,
 ):
     amount = to_decimal(amount)
@@ -218,7 +219,10 @@ async def reserve_credits(
 # CONSUME RESERVATION
 # ==========================================================
 
-async def consume_reservation(reservation_id: UUID):
+async def consume_reservation(
+    reservation_id: UUID,
+    actual_amount: Decimal | None = None,
+):
 
     async with in_transaction() as conn:
 
@@ -250,11 +254,41 @@ async def consume_reservation(reservation_id: UUID):
             user_id=reservation.user_id
         ).using_db(conn).select_for_update().get()
 
-        account.lifetime_spent += reservation.amount
-
+        settled_amount = (
+            reservation.amount
+            if actual_amount is None
+            else to_decimal(actual_amount)
+        )
+        if settled_amount < 0:
+            raise ValueError("Settled credit amount cannot be negative.")
+        refund = reservation.amount - settled_amount
+        before = account.balance
+        account.balance += refund
+        if refund != 0:
+            await CreditTransaction.create(
+                user_id=reservation.user_id,
+                transaction_type=(
+                    CreditTransactionType.REFUND.value
+                    if refund > 0
+                    else CreditTransactionType.ADJUSTMENT.value
+                ),
+                amount=refund,
+                balance_before=before,
+                balance_after=account.balance,
+                description="Generation reservation settlement",
+                reference_id=reservation.reference_id,
+                idempotency_key=f"settle:{reservation.id}",
+                metadata={
+                    "reservation_id": str(reservation.id),
+                    "reserved_amount": str(reservation.amount),
+                    "actual_amount": str(settled_amount),
+                },
+                using_db=conn,
+            )
+        account.lifetime_spent += settled_amount
         await account.save(
             using_db=conn,
-            update_fields=["lifetime_spent", "updated_at"],
+            update_fields=["balance", "lifetime_spent", "updated_at"],
         )
 
         return reservation
@@ -469,20 +503,6 @@ async def create_credit_purchase_payment(
     provider: str,
     idempotency_key: str,
 ):
-
-    existing = await Payment.filter(
-        idempotency_key=idempotency_key,
-    ).first()
-
-    if existing:
-
-        if existing.user_id != user_id:
-            raise DuplicateTransaction(
-                "Payment idempotency key belongs to another user."
-            )
-
-        return existing
-
     plan = await SubscriptionPlan.get_or_none(
         id=plan_id,
         is_active=True,
@@ -500,22 +520,47 @@ async def create_credit_purchase_payment(
     if plan.credits_per_period <= 0:
         raise ValueError("This package has no credits.")
 
-    payment = await Payment.create(
-        user_id=user_id,
-        payment_type=PaymentType.CREDIT_PURCHASE.value,
-        status=PaymentStatus.PENDING.value,
-        amount=plan.price,
-        currency=plan.currency,
-        credits_purchased=plan.credits_per_period,
-        provider=provider,
-        idempotency_key=idempotency_key,
-        metadata={
-            "plan_id": str(plan.id),
-            "plan_name": plan.name,
-        },
-    )
+    async def find_matching_payment() -> Payment | None:
+        existing = await Payment.filter(idempotency_key=idempotency_key).first()
+        if existing is None:
+            return None
+        if (
+            existing.user_id != user_id
+            or existing.payment_type != PaymentType.CREDIT_PURCHASE.value
+            or existing.provider != provider
+            or (existing.metadata or {}).get("plan_id") != str(plan.id)
+        ):
+            raise DuplicateTransaction(
+                "Payment idempotency key was already used for a different purchase."
+            )
+        return existing
 
-    return payment
+    existing = await find_matching_payment()
+    if existing is not None:
+        return existing
+
+    try:
+        async with in_transaction() as connection:
+            return await Payment.create(
+                user_id=user_id,
+                payment_type=PaymentType.CREDIT_PURCHASE.value,
+                status=PaymentStatus.PENDING.value,
+                amount=plan.price,
+                currency=plan.currency,
+                credits_purchased=plan.credits_per_period,
+                provider=provider,
+                idempotency_key=idempotency_key,
+                metadata={
+                    "plan_id": str(plan.id),
+                    "plan_name": plan.name,
+                },
+                using_db=connection,
+            )
+    except IntegrityError:
+        existing = await find_matching_payment()
+        if existing is None:
+            raise
+        return existing
 
 
 # ==========================================================
@@ -542,6 +587,13 @@ async def confirm_credit_purchase(
             raise ValueError("Payment not found.")
 
         if payment.status == PaymentStatus.COMPLETED.value:
+            if (
+                provider_payment_id
+                and payment.provider_payment_id != provider_payment_id
+            ):
+                raise DuplicateTransaction(
+                    "Payment was already completed with a different provider transaction."
+                )
             return payment
 
         if payment.payment_type != PaymentType.CREDIT_PURCHASE.value:
@@ -635,6 +687,7 @@ async def adjust_credits(
     description: str,
     idempotency_key: str,
     adjusted_by: UUID | None = None,
+    allow_negative: bool = False,
 ):
 
     amount = to_decimal(amount)
@@ -669,7 +722,7 @@ async def adjust_credits(
 
         before = account.balance
 
-        if account.balance + amount < 0:
+        if account.balance + amount < 0 and not allow_negative:
             raise InsufficientCredits(
                 "Adjustment would result in a negative balance."
             )
@@ -678,12 +731,15 @@ async def adjust_credits(
 
         if amount > 0:
             account.lifetime_earned += amount
+        else:
+            account.lifetime_spent += -amount
 
         await account.save(
             using_db=conn,
             update_fields=[
                 "balance",
                 "lifetime_earned",
+                "lifetime_spent",
                 "updated_at",
             ],
         )

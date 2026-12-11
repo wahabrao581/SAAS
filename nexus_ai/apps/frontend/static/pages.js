@@ -3,6 +3,7 @@ const token = sessionStorage.getItem("framecraft.access_token");
 let account = null;
 let plans = [];
 let selectedPlan = null;
+let historyProjects = [];
 
 function showPageMessage(message, kind = "error") {
   pageMessage.textContent = message;
@@ -26,9 +27,14 @@ function clearSavedSession() {
   sessionStorage.removeItem("framecraft.active_job");
 }
 
-async function apiRequest(path) {
+async function apiRequest(path, options = {}) {
   const response = await fetch(path, {
-    headers: { Authorization: `Bearer ${token}` },
+    method: options.method || "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(options.body ? { "Content-Type": "application/json" } : {}),
+    },
+    body: options.body ? JSON.stringify(options.body) : undefined,
   });
   let body = null;
   try {
@@ -173,7 +179,25 @@ function renderHistory(projects) {
     open.className = "button button-quiet";
     open.href = `/frontend/?project=${encodeURIComponent(project.id)}`;
     open.textContent = "Open project";
-    heading.append(title, open);
+    const actions = document.createElement("div");
+    actions.className = "history-project-actions";
+    const remove = document.createElement("button");
+    remove.className = "button button-quiet";
+    remove.type = "button";
+    remove.textContent = "Delete";
+    remove.addEventListener("click", async () => {
+      if (!window.confirm(`Permanently delete "${project.name}" and its generated videos? This cannot be undone.`)) return;
+      try {
+        await apiRequest(`/prompting/projects/${encodeURIComponent(project.id)}`, { method: "DELETE" });
+        historyProjects = historyProjects.filter((item) => item.id !== project.id);
+        filterHistory();
+        showPageMessage(`Deleted "${project.name}".`, "success");
+      } catch (error) {
+        showPageMessage(error.message);
+      }
+    });
+    actions.append(open, remove);
+    heading.append(title, actions);
     article.append(heading);
     if (project.original_prompt) {
       const original = document.createElement("details");
@@ -194,6 +218,38 @@ function renderHistory(projects) {
     else article.append(prompts);
     list.append(article);
   });
+}
+
+function filterHistory() {
+  const query = document.querySelector("#history-search")?.value.trim().toLocaleLowerCase() || "";
+  const status = document.querySelector("#history-status")?.value || "";
+  const sort = document.querySelector("#history-sort")?.value || "updated_desc";
+  const filtered = historyProjects
+    .filter((project) => !status || project.status === status)
+    .map((project) => {
+      const prompts = project.prompts || [];
+      if (!query) return project;
+      const matchingPrompts = prompts.filter((item) => (
+        `${item.title || ""} ${item.prompt || ""}`.toLocaleLowerCase().includes(query)
+      ));
+      const projectMatches = `${project.name || ""} ${project.original_prompt || ""}`
+        .toLocaleLowerCase().includes(query);
+      return projectMatches || matchingPrompts.length
+        ? { ...project, prompts: projectMatches ? prompts : matchingPrompts }
+        : null;
+    })
+    .filter(Boolean);
+
+  const sorters = {
+    updated_desc: (a, b) => new Date(b.updated_at) - new Date(a.updated_at),
+    updated_asc: (a, b) => new Date(a.updated_at) - new Date(b.updated_at),
+    name_asc: (a, b) => a.name.localeCompare(b.name),
+    name_desc: (a, b) => b.name.localeCompare(a.name),
+    scenes_desc: (a, b) => b.total_scenes - a.total_scenes,
+    scenes_asc: (a, b) => a.total_scenes - b.total_scenes,
+  };
+  filtered.sort(sorters[sort] || sorters.updated_desc);
+  renderHistory(filtered);
 }
 
 async function startPage() {
@@ -226,10 +282,16 @@ async function startPage() {
       selectedPlan = plans.find((plan) => plan.id === account.subscription?.plan?.id) || plans[0] || null;
       renderPlans();
     } else if (document.body.dataset.page === "history") {
-      renderHistory(pageData.projects || []);
+      historyProjects = pageData.projects || [];
+      filterHistory();
     }
   } catch (error) {
     showPageMessage(error.message);
+  }
+  if (document.body.dataset.page === "history") {
+    document.querySelector("#history-search").addEventListener("input", filterHistory);
+    document.querySelector("#history-status").addEventListener("change", filterHistory);
+    document.querySelector("#history-sort").addEventListener("change", filterHistory);
   }
 }
 

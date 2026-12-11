@@ -106,6 +106,7 @@ class PromptSplitSchema(BaseModel):
     separator_mode: Literal[
         "blank_lines",
         "numbered",
+        "each_line",
         "auto",
     ] = "auto"
 
@@ -259,14 +260,9 @@ class ClipAssetInputSchema(BaseModel):
 # ==========================================================
 
 class GenerationSettingsSchema(BaseModel):
+    model_config = ConfigDict(extra="allow")
 
-    resolution: Literal[
-        "480p",
-        "540p",
-        "720p",
-        "1080p",
-        "1440p",
-    ] = "720p"
+    resolution: str = "720p"
 
     duration_seconds: float = Field(
         default=5,
@@ -286,22 +282,11 @@ class GenerationSettingsSchema(BaseModel):
         le=200,
     )
 
-    quality: Literal[
-        "standard",
-        "high",
-        "ultra",
-    ] = "standard"
+    quality: str = "standard"
 
     seed: int | None = None
 
-    aspect_ratio: Literal[
-        "16:9",
-        "9:16",
-        "1:1",
-        "4:3",
-        "3:4",
-        "21:9",
-    ] = "16:9"
+    aspect_ratio: str = "16:9"
 
     # Additional model-specific settings.
     extra: dict[str, Any] = Field(
@@ -428,6 +413,8 @@ class VideoClipReadSchema(BaseModel):
 
     actual_credits: Decimal
 
+    gpu_seconds: Decimal = Decimal("0")
+
     output_url: str | None = None
 
     output_duration: float | None = None
@@ -466,6 +453,8 @@ class GenerationJobReadSchema(BaseModel):
     estimated_credits: Decimal
 
     actual_credits: Decimal
+
+    gpu_seconds: Decimal = Decimal("0")
 
     error_message: str | None = None
 

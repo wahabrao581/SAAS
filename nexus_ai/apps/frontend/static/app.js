@@ -11,7 +11,16 @@ const ui = {
   connectionLabel: $("#connection-label"),
   roleIndicator: $("#role-indicator"),
   primaryNav: $("#primary-nav"),
+  leftSidebarToggles: $("#left-sidebar-toggles"),
   sidebarToggle: $("#sidebar-toggle"),
+  timelineToggle: $("#timeline-toggle"),
+  timelineSidebar: $("#timeline-sidebar"),
+  timelineClose: $("#timeline-close"),
+  mediaToggle: $("#media-toggle"),
+  mediaSidebar: $("#media-sidebar"),
+  mediaClose: $("#media-close"),
+  mediaUpload: $("#media-upload-input"),
+  downloadVideo: $("#download-video-button"),
   profileToggle: $("#profile-toggle"),
   profileSidebar: $("#profile-sidebar"),
   profileClose: $("#profile-close"),
@@ -34,6 +43,22 @@ const ui = {
   adminProviderCount: $("#admin-provider-count"),
   adminModelCount: $("#admin-model-count"),
   adminPlanCount: $("#admin-plan-count"),
+  adminMessages: $("#admin-support-messages"),
+  adminMessageCount: $("#admin-support-count"),
+  adminOverviewUsers: $("#admin-overview-users"),
+  adminOverviewUsersNote: $("#admin-overview-users-note"),
+  adminOverviewProviders: $("#admin-overview-providers"),
+  adminOverviewProvidersNote: $("#admin-overview-providers-note"),
+  adminOverviewModels: $("#admin-overview-models"),
+  adminOverviewModelsNote: $("#admin-overview-models-note"),
+  adminOverviewMessages: $("#admin-overview-messages"),
+  adminOverviewMessagesNote: $("#admin-overview-messages-note"),
+  vastAIForm: $("#vast-ai-settings-form"),
+  vastAIStatus: $("#vast-ai-status"),
+  vastAIFormStatus: $("#vast-ai-form-status"),
+  modelConfigImportForm: $("#model-config-import-form"),
+  modelConfigFile: $("#model-config-file"),
+  modelConfigImportStatus: $("#model-config-import-status"),
   adminUserDetail: $("#admin-user-detail"),
   adminDetailTitle: $("#admin-detail-title"),
   adminDetailContent: $("#admin-detail-content"),
@@ -49,14 +74,14 @@ const ui = {
   projects: $("#project-select"),
   projectName: $("#project-name-input"),
   createProject: $("#create-project-button"),
+  deleteProject: $("#delete-project-button"),
   refreshProjects: $("#refresh-projects-button"),
   masterPrompt: $("#master-prompt"),
   separator: $("#separator-mode"),
   splitButton: $("#split-button"),
   model: $("#model-input"),
-  resolution: $("#resolution-input"),
-  duration: $("#duration-input"),
-  quality: $("#quality-input"),
+  modelControls: $("#model-controls"),
+  workerCount: $("#worker-count"),
   creditEstimate: $("#credit-estimate"),
   creditEstimateValue: $("#credit-estimate-value"),
   creditEstimateNote: $("#credit-estimate-note"),
@@ -71,7 +96,15 @@ const ui = {
   canvasTitle: $("#canvas-title"),
   canvasSubtitle: $("#canvas-subtitle"),
   timeline: $("#timeline"),
+  timelineGrid: $("#timeline-grid"),
+  timelineCount: $("#timeline-count"),
+  playAll: $("#play-all-button"),
+  downloadAll: $("#download-all-button"),
+  playlistPlayerWrap: $("#playlist-player-wrap"),
+  playlistPlayer: $("#playlist-player"),
+  playlistCaption: $("#playlist-caption"),
   jobStatus: $("#job-status"),
+  cancelGenerationButton: $("#cancel-generation-button"),
   assembleButton: $("#assemble-button"),
 };
 
@@ -86,7 +119,7 @@ const assetRoles = [
 ];
 const supportedImageTypes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const terminalJobStates = new Set(["completed", "partial", "failed", "canceled"]);
-const maxImageBytes = 2 * 1024 * 1024;
+const maxImageBytes = 25 * 1024 * 1024;
 const state = {
   token: null,
   role: "user",
@@ -95,9 +128,18 @@ const state = {
   requestQueue: Promise.resolve(),
   projectId: new URLSearchParams(window.location.search).get("project") || sessionStorage.getItem("framecraft.project"),
   segments: [],
+  selectedSceneId: null,
   assetLibrary: [],
   lockedAssetIds: new Set(),
+  hasFinalVideo: false,
   adminData: { users: [], providers: [], models: [], plans: [] },
+  adminDataAvailable: { users: false, providers: false, models: false, plans: false },
+  adminMessagesData: [],
+  adminMessagesUnavailable: false,
+  adminMessageIds: new Set(),
+  adminMessagesLoaded: false,
+  adminMessagesTimer: null,
+  adminToastTimer: null,
   activeAdminEditor: null,
   activeAdminUserId: null,
   accountOverview: null,
@@ -107,6 +149,8 @@ const state = {
   tokenExpiryTimer: null,
   activeJobId: sessionStorage.getItem("framecraft.active_job"),
   pollTimer: null,
+  playlist: [],
+  playlistIndex: 0,
 };
 
 class RealtimeError extends Error {}
@@ -115,6 +159,28 @@ function showNotice(message, kind = "error") {
   ui.notice.textContent = message;
   ui.notice.classList.remove("hidden", "is-success");
   if (kind === "success") ui.notice.classList.add("is-success");
+}
+
+async function uploadImagesToLibrary(fileList) {
+  for (const file of Array.from(fileList || [])) {
+    if (!supportedImageTypes.has(file.type)) {
+      showNotice(`${file.name}: use a PNG, JPEG, WebP, or GIF image.`);
+      continue;
+    }
+    if (file.size === 0 || file.size > maxImageBytes) {
+      showNotice(`${file.name}: image size must be between 1 byte and 25 MB.`);
+      continue;
+    }
+    try {
+      const asset = await uploadImage(file, "reference");
+      state.assetLibrary.unshift(asset);
+      renderAssetLibrary();
+      showNotice(`${file.name} added to your media library.`, "success");
+    } catch (error) {
+      showNotice(`${file.name}: ${error.message}`);
+    }
+  }
+  ui.mediaUpload.value = "";
 }
 
 function clearNotice() {
@@ -134,12 +200,13 @@ function setConnection(status, label) {
 function showStudio() {
   ui.authPanel.classList.add("hidden");
   ui.studio.classList.remove("hidden");
-  ui.adminPanel.classList.add("hidden");
-  ui.sidebarToggle.classList.remove("hidden");
+  if (ui.adminPanel) ui.adminPanel.classList.add("hidden");
+  ui.leftSidebarToggles.classList.remove("hidden");
+  ui.mediaToggle.classList.remove("hidden");
   ui.profileToggle.classList.remove("hidden");
   ui.primaryNav.classList.remove("hidden");
-  ui.connectButton.classList.remove("hidden");
-  ui.connection.classList.remove("hidden");
+  ui.connectButton.classList.add("hidden");
+  ui.connection.classList.add("hidden");
   ui.roleIndicator.classList.add("hidden");
   ui.signoutButton.classList.remove("hidden");
 }
@@ -148,7 +215,8 @@ function showAdminPanel() {
   ui.authPanel.classList.add("hidden");
   ui.studio.classList.add("hidden");
   ui.adminPanel.classList.remove("hidden");
-  ui.sidebarToggle.classList.add("hidden");
+  ui.leftSidebarToggles.classList.add("hidden");
+  ui.mediaToggle.classList.add("hidden");
   ui.profileToggle.classList.add("hidden");
   ui.primaryNav.classList.add("hidden");
   ui.profileSidebar.classList.add("hidden");
@@ -160,11 +228,31 @@ function showAdminPanel() {
   loadAdminData();
 }
 
-function showAuthenticatedView() {
-  if (state.role === "admin" || state.role === "superuser") showAdminPanel();
-  else {
-    showStudio();
-    connectSocket();
+async function showAuthenticatedView() {
+  if (state.role === "admin" || state.role === "superuser") {
+    const isAdminConsole = window.location.pathname.endsWith("/admin-console")
+      && new URLSearchParams(window.location.search).get("admin_console") === "1";
+    if (!isAdminConsole) {
+      window.location.replace("/frontend/admin");
+      return;
+    }
+    showAdminPanel();
+    return;
+  }
+  showStudio();
+  try {
+    await loadAccountOverview();
+    const savedProjectId = state.projectId;
+    const savedJobId = state.activeJobId;
+    await loadProjects();
+    if (savedProjectId && state.projects.some((project) => project.id === savedProjectId)) {
+      await loadProject(savedProjectId);
+      state.activeJobId = savedJobId;
+      if (state.activeJobId) scheduleJobPoll(0);
+    }
+    updateCreditEstimate();
+  } catch (error) {
+    showNotice(error.message);
   }
 }
 
@@ -177,9 +265,22 @@ function applyTheme(theme) {
 }
 
 function toggleSidebar() {
-  const collapsed = ui.studio.classList.toggle("sidebar-collapsed");
-  ui.sidebarToggle.textContent = collapsed ? "Show controls" : "Hide controls";
-  ui.sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
+  ui.timelineSidebar.classList.add("hidden");
+  ui.timelineToggle.setAttribute("aria-expanded", "false");
+  ui.studio.classList.remove("sidebar-collapsed");
+  ui.sidebarToggle.setAttribute("aria-expanded", "true");
+}
+
+function toggleTimelineSidebar() {
+  const isOpening = ui.timelineSidebar.classList.contains("hidden");
+  ui.timelineSidebar.classList.toggle("hidden", !isOpening);
+  ui.studio.classList.toggle("sidebar-collapsed", isOpening);
+  ui.timelineToggle.setAttribute("aria-expanded", String(isOpening));
+  ui.sidebarToggle.setAttribute("aria-expanded", String(!isOpening));
+  if (isOpening) {
+    ui.timelineSidebar.style.width = `${Number(localStorage.getItem("framecraft.timeline.width")) || 330}px`;
+    ui.timelineSidebar.style.height = `${Number(localStorage.getItem("framecraft.timeline.height")) || Math.max(250, window.innerHeight - 112)}px`;
+  }
 }
 
 const adminResources = {
@@ -270,10 +371,18 @@ function listFromResponse(body) {
   throw new Error("The server returned an unexpected list response.");
 }
 
+async function authenticatedFetch(path, options = {}) {
+  const response = await fetch(path, options);
+  if (response.status === 401 && state.token) {
+    handleSessionExpired("Your session expired. Please sign in again.");
+  }
+  return response;
+}
+
 async function adminRequest(path, options = {}) {
   const headers = { Authorization: `Bearer ${state.token}` };
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
-  const response = await fetch(path, {
+  const response = await authenticatedFetch(path, {
     method: options.method || "GET",
     headers,
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
@@ -286,9 +395,6 @@ async function adminRequest(path, options = {}) {
     } catch {
       if (response.ok) throw new Error(`The server returned an unreadable response (HTTP ${response.status}).`);
     }
-  }
-  if (response.status === 401 && state.token) {
-    handleSessionExpired(parseErrorBody(body, "Your session expired. Please sign in again."));
   }
   if (!response.ok) throw new Error(parseErrorBody(body, `Request failed (HTTP ${response.status}).`));
   return body;
@@ -347,6 +453,14 @@ function formatCredits(value) {
   return Number.isFinite(amount) ? amount.toFixed(4).replace(/\.?0+$/, "") : "0";
 }
 
+function formatDuration(value) {
+  const seconds = Math.max(0, Math.floor(Number(value) || 0));
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const remainder = seconds % 60;
+  return `${hours}h ${minutes}m ${remainder}s`;
+}
+
 async function loadAccountOverview() {
   const data = await adminRequest("/subscriptions/me");
   state.accountOverview = data;
@@ -367,8 +481,142 @@ async function loadAccountOverview() {
       ? previousModel
       : data.models[0].name;
   }
+  renderModelControls();
   renderAccountOverview();
   updateCreditEstimate();
+}
+
+function selectedModel() {
+  return state.accountOverview?.models?.find((model) => model.name === ui.model.value) || null;
+}
+
+function maxReferenceImages() {
+  const maximum = selectedModel()?.generation_config?.max_reference_images;
+  return Number.isInteger(maximum) && maximum >= 0 ? maximum : 30;
+}
+
+function optionValue(label) {
+  if (typeof label !== "string") return String(label);
+  const duration = label.match(/^\s*(\d+(?:\.\d+)?)\s*s(?:ec(?:ond)?s?)?\b/i);
+  return duration ? duration[1] : label;
+}
+
+function addModelSelect(container, key, label, options, defaultValue) {
+  if (!Array.isArray(options) || !options.length) return;
+  const wrapper = document.createElement("div");
+  const controlLabel = addText(wrapper, "label", label);
+  const select = document.createElement("select");
+  select.className = "select-control";
+  select.dataset.setting = key;
+  options.forEach((value) => select.add(new Option(String(value), optionValue(value))));
+  const selectedDefault = options.find((value) => (
+    String(value) === String(defaultValue) || optionValue(value) === String(defaultValue)
+  ));
+  select.value = selectedDefault === undefined
+    ? optionValue(options[0])
+    : optionValue(selectedDefault);
+  controlLabel.htmlFor = `setting-${key}`;
+  select.id = `setting-${key}`;
+  select.addEventListener("change", updateCreditEstimate);
+  wrapper.append(select);
+  container.append(wrapper);
+}
+
+function addModelInput(container, key, label, value, type = "text") {
+  const wrapper = document.createElement("div");
+  const controlLabel = addText(wrapper, "label", label);
+  const input = document.createElement("input");
+  input.type = type;
+  input.dataset.setting = key;
+  input.id = `setting-${key}`;
+  if (type === "checkbox") {
+    input.checked = Boolean(value);
+  } else {
+    input.value = value == null ? "" : String(value);
+  }
+  controlLabel.htmlFor = input.id;
+  input.addEventListener("input", updateCreditEstimate);
+  input.addEventListener("change", updateCreditEstimate);
+  wrapper.append(input);
+  container.append(wrapper);
+}
+
+function renderModelControls() {
+  if (!ui.modelControls) return;
+  const model = selectedModel();
+  const config = model?.generation_config || {};
+  const defaults = config.defaults || {};
+  ui.modelControls.replaceChildren();
+  if (!model) {
+    addText(ui.modelControls, "p", "Choose an available model to load its generation settings.", "empty-note");
+    return;
+  }
+  ui.modelControls.classList.add("settings-grid");
+  addModelSelect(
+    ui.modelControls,
+    "resolution",
+    "Resolution",
+    config.resolutions?.length ? config.resolutions : ["720p"],
+    defaults.resolution,
+  );
+  addModelSelect(
+    ui.modelControls,
+    "aspect_ratio",
+    "Aspect ratio",
+    config.aspect_ratios?.length ? config.aspect_ratios : ["16:9"],
+    defaults.aspect_ratio,
+  );
+  addModelSelect(
+    ui.modelControls,
+    "duration_seconds",
+    "Seconds / scene",
+    config.durations?.length ? config.durations : ["5 s"],
+    defaults.duration_seconds || defaults.duration,
+  );
+  addModelSelect(
+    ui.modelControls,
+    "quality",
+    "Quality",
+    config.quality_presets?.length ? config.quality_presets : ["Balanced"],
+    defaults.quality,
+  );
+  if (config.supports_language) {
+    addModelSelect(ui.modelControls, "language", "Language", config.languages || [], defaults.language);
+  }
+  if (config.supports_spoken_line) {
+    addModelInput(ui.modelControls, "spoken_line", "Spoken line", defaults.spoken_line);
+  }
+  if (config.supports_sfx) {
+    addModelInput(ui.modelControls, "sfx", "Sound effects", defaults.sfx ?? true, "checkbox");
+  }
+  if (config.supports_bgm) {
+    addModelInput(ui.modelControls, "bgm", "Background music", defaults.bgm ?? true, "checkbox");
+  }
+  if (config.supports_voice_ref) {
+    addModelInput(ui.modelControls, "voice_ref", "Voice reference URL", defaults.voice_ref, "url");
+  }
+  if (config.supports_lora) {
+    addModelSelect(ui.modelControls, "lora", "LoRA", config.loras || [], defaults.lora);
+    addModelInput(ui.modelControls, "custom_lora_url", "Custom LoRA URL", defaults.custom_lora_url, "url");
+    addModelInput(ui.modelControls, "custom_lora_strength", "LoRA strength", defaults.custom_lora_strength ?? 1, "number");
+  }
+  for (const [key, value] of Object.entries(defaults)) {
+    if (["resolution", "aspect_ratio", "duration", "duration_seconds", "quality", "language", "spoken_line", "sfx", "bgm", "voice_ref", "lora", "custom_lora_url", "custom_lora_strength"].includes(key)) continue;
+    if (typeof value === "boolean") addModelInput(ui.modelControls, key, key.replaceAll("_", " "), value, "checkbox");
+    else if (typeof value === "number") addModelInput(ui.modelControls, key, key.replaceAll("_", " "), value, "number");
+    else if (typeof value === "string" && value.length < 200) addModelInput(ui.modelControls, key, key.replaceAll("_", " "), value);
+  }
+}
+
+function generationSettings() {
+  const settings = {};
+  ui.modelControls.querySelectorAll("[data-setting]").forEach((control) => {
+    if (control.type === "checkbox") settings[control.dataset.setting] = control.checked;
+    else if (control.type === "number") settings[control.dataset.setting] = Number(control.value);
+    else settings[control.dataset.setting] = control.value;
+  });
+  settings.duration_seconds = Number(settings.duration_seconds || 5);
+  return settings;
 }
 
 function renderAccountOverview() {
@@ -411,6 +659,7 @@ function renderAccountOverview() {
   addText(identity, "h3", profile.full_name || profile.username || profile.email || "Account");
   addText(identity, "p", profile.email || "", "muted");
   addText(identity, "p", `Role: ${profile.role || "user"}`, "profile-meta");
+  addText(identity, "p", `GPU uptime: ${formatDuration(profile.gpu_uptime_seconds)}`, "profile-meta");
   ui.profileContent.append(identity);
 
   const balance = document.createElement("section");
@@ -449,13 +698,67 @@ function renderAccountOverview() {
     history.append(row);
   });
   ui.profileContent.append(history);
+
+  const support = document.createElement("section");
+  support.className = "profile-card";
+  addText(support, "h3", "Message support");
+  addText(support, "p", "Send a question or complaint to the administration team.", "profile-meta");
+  const form = document.createElement("form");
+  form.className = "support-message-form";
+  const input = document.createElement("textarea");
+  input.name = "message";
+  input.maxLength = 4000;
+  input.minLength = 3;
+  input.required = true;
+  input.rows = 3;
+  input.placeholder = "How can we help?";
+  const submit = document.createElement("button");
+  submit.className = "button button-small-text";
+  submit.type = "submit";
+  submit.textContent = "Send message";
+  const status = addText(form, "p", "", "form-note");
+  form.prepend(input);
+  form.append(submit);
+  form.addEventListener("submit", (event) => submitSupportMessage(event, form, status));
+  support.append(form);
+  (overview.support_messages || []).forEach((message) => {
+    const item = document.createElement("article");
+    item.className = "support-message-item";
+    addText(item, "small", `${message.status} · ${new Date(message.created_at).toLocaleString()}`, "profile-meta");
+    addText(item, "p", message.message);
+    if (message.admin_reply) addText(item, "p", `Admin: ${message.admin_reply}`, "support-message-reply");
+    support.append(item);
+  });
+  ui.profileContent.append(support);
+}
+
+async function submitSupportMessage(event, form, status) {
+  event.preventDefault();
+  const input = form.elements.namedItem("message");
+  const submit = form.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  status.textContent = "Sending…";
+  try {
+    await adminRequest("/subscriptions/messages", {
+      method: "POST",
+      body: { message: input.value.trim() },
+    });
+    form.reset();
+    status.textContent = "Message sent to administration.";
+    await loadAccountOverview();
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
 }
 
 function updateCreditEstimate() {
   if (state.estimateTimer) clearTimeout(state.estimateTimer);
   state.estimateTimer = setTimeout(async () => {
     const modelName = ui.model.value.trim();
-    const duration = Number(ui.duration.value);
+    const settings = generationSettings();
+    const duration = settings.duration_seconds;
     const sceneCount = state.segments.length;
     if (!state.projectId || !sceneCount || !modelName || !Number.isFinite(duration) || duration <= 0) {
       ui.creditEstimateValue.textContent = "Choose a project and model";
@@ -468,7 +771,7 @@ function updateCreditEstimate() {
         method: "POST",
         body: {
           model_name: modelName,
-          quality: ui.quality.value,
+          quality: settings.quality || "standard",
           duration_seconds: duration,
           scene_count: sceneCount,
         },
@@ -513,6 +816,27 @@ function renderAdminRows(resource, items) {
   });
 }
 
+function filterAdminItems(key) {
+  const search = document.querySelector(`[data-admin-search="${key}"]`)?.value.trim().toLocaleLowerCase() || "";
+  const stateFilter = document.querySelector(`[data-admin-state="${key}"]`)?.value || "";
+  const sort = document.querySelector(`[data-admin-sort="${key}"]`)?.value || "newest";
+  const items = (state.adminData[key] || []).filter((item) => {
+    if (stateFilter && Boolean(item.is_active) !== (stateFilter === "active")) return false;
+    return !search || JSON.stringify(item).toLocaleLowerCase().includes(search);
+  });
+  const displayName = (item) => String(
+    item.display_name || item.name || item.full_name || item.username || item.email || item.slug || "",
+  ).toLocaleLowerCase();
+  const sorters = {
+    newest: (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0),
+    oldest: (a, b) => new Date(a.created_at || 0) - new Date(b.created_at || 0),
+    name_asc: (a, b) => displayName(a).localeCompare(displayName(b)),
+    name_desc: (a, b) => displayName(b).localeCompare(displayName(a)),
+  };
+  items.sort(sorters[sort] || sorters.newest);
+  return items;
+}
+
 function makeAdminAction(label, handler) {
   const button = document.createElement("button");
   button.className = "text-button";
@@ -532,9 +856,11 @@ async function loadAdminData() {
       const result = await adminRequest(`${resource.path}?page_size=100`);
       const items = listFromResponse(result);
       state.adminData[resource.dataKey] = items;
-      renderAdminRows(resource, items);
+      state.adminDataAvailable[resource.dataKey] = true;
+      renderAdminRows(resource, filterAdminItems(key));
       resource.count.textContent = `${items.length} RECORD${items.length === 1 ? "" : "S"}`;
     } catch (error) {
+      state.adminDataAvailable[resource.dataKey] = false;
       resource.body.replaceChildren();
       const row = document.createElement("tr");
       const cell = document.createElement("td");
@@ -552,6 +878,223 @@ async function loadAdminData() {
     ui.adminNotice.classList.remove("hidden");
   }
   ui.refreshAdmin.disabled = false;
+  await Promise.all([loadAdminMessages(), loadVastAISettings()]);
+  renderAdminOverview();
+  if (!state.adminMessagesTimer) {
+    state.adminMessagesTimer = setInterval(() => loadAdminMessages(true), 30_000);
+  }
+}
+
+function renderAdminOverview() {
+  if (!ui.adminOverviewUsers) return;
+  const summaries = [
+    {
+      items: state.adminData.users,
+      key: "users",
+      value: ui.adminOverviewUsers,
+      note: ui.adminOverviewUsersNote,
+      label: "accounts",
+    },
+    {
+      items: state.adminData.providers,
+      key: "providers",
+      value: ui.adminOverviewProviders,
+      note: ui.adminOverviewProvidersNote,
+      label: "providers",
+    },
+    {
+      items: state.adminData.models,
+      key: "models",
+      value: ui.adminOverviewModels,
+      note: ui.adminOverviewModelsNote,
+      label: "models",
+    },
+  ];
+  summaries.forEach(({ items, key, value, note, label }) => {
+    if (!state.adminDataAvailable[key]) {
+      value.textContent = "—";
+      note.textContent = "Data unavailable";
+      return;
+    }
+    value.textContent = String(items.filter((item) => item.is_active).length);
+    note.textContent = `of ${items.length} ${label}`;
+  });
+  if (state.adminMessagesUnavailable) {
+    ui.adminOverviewMessages.textContent = "—";
+    ui.adminOverviewMessagesNote.textContent = "Inbox unavailable";
+    return;
+  }
+  const awaitingReply = state.adminMessagesData.filter((message) => !message.admin_reply?.trim()).length;
+  ui.adminOverviewMessages.textContent = String(awaitingReply);
+  ui.adminOverviewMessagesNote.textContent = `of ${state.adminMessagesData.length} messages`;
+}
+
+async function loadAdminMessages(notify = false) {
+  if (!ui.adminMessages) return;
+  try {
+    const response = await adminRequest("/subscriptions/admin/messages");
+    const messages = Array.isArray(response.messages) ? response.messages : [];
+    state.adminMessagesData = messages;
+    state.adminMessagesUnavailable = false;
+    renderAdminOverview();
+    const unseen = messages.filter((message) => !state.adminMessageIds.has(message.id));
+    if (notify && state.adminMessagesLoaded && unseen.length) {
+      const message = unseen[0];
+      ui.adminNotice.textContent = `New message from ${message.email}: ${message.message.slice(0, 180)}`;
+      ui.adminNotice.classList.remove("hidden");
+      ui.adminNotice.classList.add("is-success");
+      ui.adminNotice.classList.add("admin-toast");
+      if (state.adminToastTimer) clearTimeout(state.adminToastTimer);
+      state.adminToastTimer = setTimeout(() => {
+        ui.adminNotice.classList.add("hidden");
+        ui.adminNotice.classList.remove("admin-toast", "is-success");
+      }, 8000);
+    }
+    state.adminMessageIds = new Set(messages.map((message) => message.id));
+    state.adminMessagesLoaded = true;
+    const fingerprint = JSON.stringify(messages);
+    if (fingerprint === state.adminMessagesFingerprint) return;
+    state.adminMessagesFingerprint = fingerprint;
+    ui.adminMessageCount.textContent = `${messages.length} MESSAGE${messages.length === 1 ? "" : "S"}`;
+    ui.adminMessages.replaceChildren();
+    if (!messages.length) {
+      addText(ui.adminMessages, "p", "No user messages yet.", "empty-note");
+      return;
+    }
+    messages.forEach((message) => {
+      const card = document.createElement("article");
+      card.className = "admin-support-message";
+      addText(card, "h3", message.email);
+      addText(card, "small", `${message.status} · ${new Date(message.created_at).toLocaleString()}`, "profile-meta");
+      addText(card, "p", message.message);
+      const form = document.createElement("form");
+      form.className = "admin-support-reply";
+      const input = document.createElement("textarea");
+      input.name = "admin_reply";
+      input.maxLength = 4000;
+      input.rows = 2;
+      input.required = true;
+      input.placeholder = "Reply to this user";
+      input.value = message.admin_reply || "";
+      const submit = document.createElement("button");
+      submit.className = "button button-small-text";
+      submit.type = "submit";
+      submit.textContent = message.admin_reply ? "Update reply" : "Send reply";
+      form.append(input, submit);
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        submit.disabled = true;
+        try {
+          await adminRequest(`/subscriptions/admin/messages/${encodeURIComponent(message.id)}`, {
+            method: "PATCH",
+            body: { admin_reply: input.value.trim() },
+          });
+          await loadAdminMessages();
+        } catch (error) {
+          ui.adminNotice.textContent = error.message;
+          ui.adminNotice.classList.remove("hidden", "is-success");
+        } finally {
+          submit.disabled = false;
+        }
+      });
+      card.append(form);
+      ui.adminMessages.append(card);
+    });
+  } catch (error) {
+    ui.adminMessages.replaceChildren();
+    addText(ui.adminMessages, "p", error.message, "empty-note");
+    ui.adminMessageCount.textContent = "UNAVAILABLE";
+    state.adminMessagesData = [];
+    state.adminMessagesUnavailable = true;
+    renderAdminOverview();
+  }
+}
+
+async function loadVastAISettings() {
+  if (!ui.vastAIForm) return;
+  try {
+    const settings = await adminRequest("/providers/admin/vast-ai");
+    ui.vastAIForm.elements.namedItem("template_hash_id").value = settings.template_hash_id || "";
+    ui.vastAIForm.elements.namedItem("docker_image").value = settings.docker_image || "";
+    ui.vastAIForm.elements.namedItem("container_args").value = settings.container_args || "";
+    ui.vastAIForm.elements.namedItem("gpu_query").value = JSON.stringify(settings.gpu_query || {}, null, 2);
+    ui.vastAIForm.elements.namedItem("disk_gb").value = settings.disk_gb;
+    ui.vastAIForm.elements.namedItem("startup_timeout_secs").value = settings.startup_timeout_secs;
+    ui.vastAIForm.elements.namedItem("gradio_port").value = settings.gradio_port;
+    ui.vastAIForm.elements.namedItem("api_key").value = "";
+    ui.vastAIStatus.textContent = settings.configured
+      ? "Configured · API key saved"
+      : "Incomplete · enter API key and a template or image";
+  } catch (error) {
+    ui.vastAIStatus.textContent = "Unavailable";
+    ui.vastAIFormStatus.textContent = error.message;
+  }
+}
+
+async function saveVastAISettings(event) {
+  event.preventDefault();
+  const form = ui.vastAIForm;
+  const submit = form.querySelector('button[type="submit"]');
+  let gpuQuery;
+  try {
+    gpuQuery = JSON.parse(form.elements.namedItem("gpu_query").value);
+  } catch {
+    ui.vastAIFormStatus.textContent = "GPU query must be valid JSON.";
+    return;
+  }
+  submit.disabled = true;
+  ui.vastAIFormStatus.textContent = "Saving…";
+  try {
+    const result = await adminRequest("/providers/admin/vast-ai", {
+      method: "PUT",
+      body: {
+        api_key: form.elements.namedItem("api_key").value || null,
+        clear_api_key: form.elements.namedItem("clear_api_key").checked,
+        template_hash_id: form.elements.namedItem("template_hash_id").value.trim() || null,
+        docker_image: form.elements.namedItem("docker_image").value.trim() || null,
+        container_args: form.elements.namedItem("container_args").value,
+        gpu_query: gpuQuery,
+        disk_gb: Number(form.elements.namedItem("disk_gb").value),
+        startup_timeout_secs: Number(form.elements.namedItem("startup_timeout_secs").value),
+        gradio_port: Number(form.elements.namedItem("gradio_port").value),
+      },
+    });
+    form.elements.namedItem("api_key").value = "";
+    form.elements.namedItem("clear_api_key").checked = false;
+    ui.vastAIStatus.textContent = result.configured
+      ? "Configured · API key saved"
+      : "Incomplete · enter API key and a template or image";
+    ui.vastAIFormStatus.textContent = "Vast.ai settings saved.";
+  } catch (error) {
+    ui.vastAIFormStatus.textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
+}
+
+async function importModelConfiguration(event) {
+  event.preventDefault();
+  const file = ui.modelConfigFile.files?.[0];
+  if (!file) return;
+  ui.modelConfigImportStatus.textContent = "Uploading and validating configuration…";
+  const formData = new FormData();
+  formData.append("file", file);
+  try {
+    const response = await authenticatedFetch("/providers/models/import-config", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${state.token}` },
+      body: formData,
+    });
+    const body = await response.json().catch(() => null);
+    if (!response.ok) {
+      throw new Error(parseErrorBody(body, `Configuration upload failed (HTTP ${response.status}).`));
+    }
+    ui.modelConfigImportForm.reset();
+    ui.modelConfigImportStatus.textContent = `Imported ${body.imported} model configuration${body.imported === 1 ? "" : "s"}.`;
+    await loadAdminData();
+  } catch (error) {
+    ui.modelConfigImportStatus.textContent = error.message;
+  }
 }
 
 function addDetailSection(parent, title) {
@@ -584,6 +1127,7 @@ async function loadAdminUserDetails(userId) {
   const summary = addDetailSection(ui.adminDetailContent, "Account");
   addText(summary, "p", `${user.email} · ${user.role} · ${user.is_active ? "Active" : "Inactive"}`);
   addText(summary, "p", `Credits: ${formatCredits(detail.credits.balance)} available · ${formatCredits(detail.credits.lifetime_spent)} spent`);
+  addText(summary, "p", `GPU uptime: ${formatDuration(user.gpu_uptime_seconds)}`);
   addText(summary, "p", `Verified: ${user.is_verified ? "Yes" : "No"} · Joined ${new Date(user.created_at).toLocaleDateString()}`, "profile-meta");
 
   renderAdminCreditForm(user.id);
@@ -1113,7 +1657,10 @@ function connectSocket() {
 
 function sendActionNow(action, payload) {
   if (!state.socket || state.socket.readyState !== WebSocket.OPEN) {
-    return Promise.reject(new Error("Realtime is disconnected. Connect before sending an action."));
+    return adminRequest(`/prompting/actions/${encodeURIComponent(action)}`, {
+      method: "POST",
+      body: payload,
+    });
   }
   if (state.pendingRequest) {
     return Promise.reject(new Error("Another realtime action is still waiting for a response."));
@@ -1179,6 +1726,10 @@ function makeScene(segment) {
   };
 }
 
+function pinnedStorageKey(projectId) {
+  return `framecraft.pinned_assets.${projectId}`;
+}
+
 async function loadProject(projectId) {
   const nextProjectId = projectId || null;
   if (state.projectId !== nextProjectId) state.lockedAssetIds.clear();
@@ -1190,7 +1741,10 @@ async function loadProject(projectId) {
   if (state.pollTimer) clearTimeout(state.pollTimer);
   state.pollTimer = null;
   if (!projectId) {
+    state.hasFinalVideo = false;
+    ui.downloadVideo.classList.add("hidden");
     state.segments = [];
+    state.selectedSceneId = null;
     state.assetLibrary = [];
     ui.masterPrompt.value = "";
     ui.canvasTitle.textContent = "Your scenes, in sequence";
@@ -1212,6 +1766,8 @@ async function loadProject(projectId) {
   ui.canvasTitle.textContent = project.name || "Project storyboard";
   ui.canvasSubtitle.textContent = `${project.status || "draft"} · ${project.total_scenes || 0} scenes`;
   ui.masterPrompt.value = project.original_prompt || "";
+  state.hasFinalVideo = Boolean(project.has_final_video);
+  ui.downloadVideo.classList.toggle("hidden", !state.hasFinalVideo);
   state.segments = (segmentResult.segments || []).map(makeScene);
   state.assetLibrary = (assetResult.assets || []).map((asset) => ({
     id: asset.id,
@@ -1222,6 +1778,15 @@ async function loadProject(projectId) {
     fileSize: asset.file_size,
     role: "reference",
   }));
+  try {
+    const pinned = JSON.parse(sessionStorage.getItem(pinnedStorageKey(projectId)) || "[]");
+    state.lockedAssetIds = new Set(
+      Array.isArray(pinned) ? pinned.filter((id) => typeof id === "string") : [],
+    );
+  } catch {
+    state.lockedAssetIds.clear();
+  }
+  state.selectedSceneId = state.segments[0]?.id || null;
   state.segments.forEach(applyLockedAssets);
   renderTimeline();
   renderAssetLibrary();
@@ -1251,11 +1816,67 @@ function renderTimeline() {
     empty.innerHTML = '<div class="empty-illustration" aria-hidden="true"><span class="film-frame frame-one"></span><span class="film-frame frame-two"></span><span class="film-frame frame-three"></span></div><h2>Your storyboard starts here</h2><p>Add a script on the left and split it into scenes.<br>Then drag reference images onto any scene.</p>';
     ui.timeline.append(empty);
     setProjectSelection(state.projectId);
+    renderTimelineGrid();
     return;
   }
 
-  state.segments.forEach((scene) => ui.timeline.append(renderScene(scene)));
+  if (!state.segments.some((scene) => scene.id === state.selectedSceneId)) {
+    state.selectedSceneId = state.segments[0].id;
+  }
+  const selected = state.segments.find((scene) => scene.id === state.selectedSceneId);
+  if (selected) ui.timeline.append(renderScene(selected));
   setProjectSelection(state.projectId);
+  renderTimelineGrid();
+}
+
+function renderTimelineGrid() {
+  if (!ui.timelineGrid) return;
+  ui.timelineGrid.replaceChildren();
+  ui.timelineCount.textContent = `${state.segments.length} SCENE${state.segments.length === 1 ? "" : "S"}`;
+  const playable = state.segments.filter((scene) => scene.clip?.output_url);
+  ui.playAll.disabled = playable.length === 0;
+  ui.downloadAll.disabled = playable.length === 0;
+  if (!state.segments.length) {
+    addText(ui.timelineGrid, "p", "Split a prompt to build your clip timeline.", "empty-note");
+    return;
+  }
+  state.segments.forEach((scene) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `timeline-thumb${scene.id === state.selectedSceneId ? " is-selected" : ""}`;
+    button.setAttribute("aria-label", `Open scene ${scene.sequence}`);
+    const preview = document.createElement("span");
+    preview.className = "timeline-thumb-preview";
+    if (scene.clip?.output_url) {
+      const video = document.createElement("video");
+      video.src = scene.clip.output_url;
+      video.muted = true;
+      video.playsInline = true;
+      video.preload = "metadata";
+      video.addEventListener("loadedmetadata", () => {
+        if (Number.isFinite(video.duration) && video.duration > 0) video.currentTime = Math.min(1, video.duration / 2);
+      }, { once: true });
+      preview.append(video);
+    } else {
+      preview.textContent = scene.clip ? "◌" : String(scene.sequence).padStart(2, "0");
+    }
+    const info = document.createElement("span");
+    info.className = "timeline-thumb-info";
+    addText(info, "strong", `Scene ${scene.sequence}`);
+    addText(info, "small", scene.clip?.status || "Draft");
+    button.append(preview, info);
+    button.addEventListener("click", () => {
+      state.selectedSceneId = scene.id;
+      renderTimeline();
+      requestAnimationFrame(() => {
+        document.querySelector(`[data-scene-id="${CSS.escape(scene.id)}"]`)?.scrollIntoView({
+          behavior: "smooth",
+          block: "start",
+        });
+      });
+    });
+    ui.timelineGrid.append(button);
+  });
 }
 
 function renderScene(scene) {
@@ -1345,7 +1966,7 @@ function renderScene(scene) {
   body.append(assets);
   const dropHint = document.createElement("p");
   dropHint.className = "scene-drop-hint";
-  dropHint.textContent = "Drop images here or choose files. Images are sent as JSON data (2 MB max each).";
+  dropHint.textContent = "Drop images here or choose files. Set each image as a reference, first frame, or last frame.";
   body.append(dropHint);
   card.append(header, body);
   return card;
@@ -1362,6 +1983,15 @@ function renderClip(scene) {
     video.preload = "metadata";
     video.src = clip.output_url;
     preview.append(video);
+    const sceneIndex = state.segments.findIndex((item) => item.id === scene.id);
+    if (sceneIndex >= 0 && sceneIndex < state.segments.length - 1) {
+      const frameButton = document.createElement("button");
+      frameButton.className = "text-button frame-link-button";
+      frameButton.type = "button";
+      frameButton.textContent = "Use last frame as next start";
+      frameButton.addEventListener("click", () => useLastFrameAsNextStart(scene, video));
+      preview.append(frameButton);
+    }
     const status = document.createElement("div");
     status.className = "clip-progress-row";
     status.textContent = `${clip.status || "completed"} · ${clip.progress ?? 100}%`;
@@ -1398,6 +2028,7 @@ function renderSceneAsset(scene, asset) {
   card.className = "scene-asset";
   const image = document.createElement("img");
   image.alt = asset.name;
+  image.draggable = false;
   const imageSource = asset.dataUrl || asset.url;
   if (imageSource) image.src = imageSource;
   else image.hidden = true;
@@ -1411,7 +2042,17 @@ function renderSceneAsset(scene, asset) {
   role.setAttribute("aria-label", `Asset role for ${asset.name}`);
   assetRoles.forEach((value) => role.add(new Option(value.replaceAll("_", " "), value)));
   role.value = asset.role || "reference";
-  role.addEventListener("change", () => { asset.role = role.value; });
+  role.addEventListener("change", () => {
+    asset.role = role.value;
+    const libraryAsset = state.assetLibrary.find((item) => item.assetId === asset.assetId);
+    if (libraryAsset) libraryAsset.role = role.value;
+    if (state.lockedAssetIds.has(asset.assetId)) {
+      state.segments.forEach((item) => {
+        const pinned = item.assets.find((entry) => entry.assetId === asset.assetId);
+        if (pinned) pinned.role = role.value;
+      });
+    }
+  });
   info.append(name, role);
   const remove = document.createElement("button");
   remove.className = "remove-asset";
@@ -1481,6 +2122,7 @@ function renderAssetLibrary() {
       const image = document.createElement("img");
       image.alt = "";
       image.src = asset.dataUrl || asset.url;
+      image.draggable = false;
       thumb.append(image);
     } else {
       thumb.textContent = "▧";
@@ -1507,9 +2149,44 @@ function renderAssetLibrary() {
     pin.setAttribute("aria-pressed", String(locked));
     pin.setAttribute("aria-label", `${locked ? "Unpin" : "Pin"} ${asset.name} ${locked ? "from" : "to"} all scenes`);
     pin.addEventListener("click", () => toggleAssetLock(asset));
-    row.append(thumb, detail, attach, pin);
+    const role = document.createElement("select");
+    role.className = "select-control asset-library-role";
+    role.setAttribute("aria-label", `Reference role for ${asset.name}`);
+    assetRoles.forEach((value) => role.add(new Option(value.replaceAll("_", " "), value)));
+    role.value = asset.role || "reference";
+    role.addEventListener("change", () => { asset.role = role.value; });
+    const remove = document.createElement("button");
+    remove.className = "attach-button remove-library-asset";
+    remove.type = "button";
+    remove.textContent = "Remove";
+    remove.setAttribute("aria-label", `Remove ${asset.name} from media library`);
+    remove.addEventListener("click", () => deleteLibraryAsset(asset));
+    const tools = document.createElement("div");
+    tools.className = "library-asset-tools";
+    tools.append(role, attach, pin, remove);
+    row.append(thumb, detail, tools);
     ui.assetLibrary.append(row);
   });
+}
+
+async function deleteLibraryAsset(asset) {
+  if (!window.confirm(`Remove "${asset.name}" from your media library?`)) return;
+  try {
+    await sendAction("delete_asset", { asset_id: asset.assetId });
+    state.assetLibrary = state.assetLibrary.filter((item) => item.assetId !== asset.assetId);
+    state.lockedAssetIds.delete(asset.assetId);
+    state.segments.forEach((scene) => {
+      scene.assets = scene.assets.filter((item) => item.assetId !== asset.assetId);
+    });
+    if (state.projectId) {
+      sessionStorage.setItem(pinnedStorageKey(state.projectId), JSON.stringify([...state.lockedAssetIds]));
+    }
+    renderTimeline();
+    renderAssetLibrary();
+    showNotice(`${asset.name} removed from your media library.`, "success");
+  } catch (error) {
+    showNotice(error.message);
+  }
 }
 
 function attachAssetToScene(scene, asset) {
@@ -1517,8 +2194,8 @@ function attachAssetToScene(scene, asset) {
     showNotice(`${asset.name} is already attached to this scene.`);
     return false;
   }
-  if (scene.assets.length >= 30) {
-    showNotice(`Scene ${scene.sequence} already has the maximum of 30 image references.`);
+  if (scene.assets.length >= maxReferenceImages()) {
+    showNotice(`This model accepts at most ${maxReferenceImages()} reference images per scene.`);
     return false;
   }
   scene.assets.push({ ...asset, role: asset.role || "reference" });
@@ -1539,7 +2216,7 @@ function toggleAssetLock(asset) {
     });
   } else {
     const wouldExceedSceneLimit = state.segments.some((scene) => (
-      scene.assets.length >= 30 && !scene.assets.some((item) => item.assetId === asset.assetId)
+      scene.assets.length >= maxReferenceImages() && !scene.assets.some((item) => item.assetId === asset.assetId)
     ));
     if (wouldExceedSceneLimit) {
       showNotice("This asset cannot be pinned because at least one scene already has 30 references.");
@@ -1552,6 +2229,12 @@ function toggleAssetLock(asset) {
       }
     });
   }
+  if (state.projectId) {
+    sessionStorage.setItem(
+      pinnedStorageKey(state.projectId),
+      JSON.stringify([...state.lockedAssetIds]),
+    );
+  }
   renderTimeline();
   renderAssetLibrary();
 }
@@ -1561,34 +2244,40 @@ function formatBytes(bytes) {
   return `${(bytes / 1024).toFixed(bytes < 1024 * 1024 ? 0 : 1)} KB`;
 }
 
-function readDataUrl(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.addEventListener("load", () => resolve(reader.result));
-    reader.addEventListener("error", () => reject(new Error(`Could not read ${file.name}.`)));
-    reader.readAsDataURL(file);
+async function uploadImage(file, role) {
+  const form = new FormData();
+  form.append("file", file);
+  if (state.projectId) form.append("project_id", state.projectId);
+  const response = await authenticatedFetch("/prompting/assets/upload", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${state.token}` },
+    body: form,
   });
+  const body = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(parseErrorBody(body, `Image upload failed (HTTP ${response.status}).`));
+  if (!body?.id || !body?.url) throw new Error("Image upload returned an incomplete response.");
+  return {
+    id: body.id,
+    assetId: body.id,
+    name: body.name || file.name,
+    url: body.url,
+    fileSize: body.file_size,
+    mimeType: body.mime_type || file.type,
+    role,
+  };
 }
 
-function readImageDimensions(dataUrl) {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    image.onload = () => resolve({ width: image.naturalWidth, height: image.naturalHeight });
-    image.onerror = () => reject(new Error("This file is not a readable image."));
-    image.src = dataUrl;
-  });
-}
-
-async function addImagesToScene(scene, fileList) {
+async function addImagesToScene(scene, fileList, role = "reference") {
+  let uploadedCount = 0;
   const files = Array.from(fileList || []);
-  if (files.length === 0) return;
+  if (files.length === 0) return 0;
   if (!state.projectId) {
     showNotice("Choose or create a project before adding image references.");
-    return;
+    return 0;
   }
-  if (scene.assets.length + files.length > 30) {
-    showNotice("A scene can have at most 30 image references.");
-    return;
+  if (scene.assets.length + files.length > maxReferenceImages()) {
+    showNotice(`This model accepts at most ${maxReferenceImages()} reference images per scene.`);
+    return 0;
   }
   for (const file of files) {
     if (!supportedImageTypes.has(file.type)) {
@@ -1596,42 +2285,13 @@ async function addImagesToScene(scene, fileList) {
       continue;
     }
     if (file.size === 0 || file.size > maxImageBytes) {
-      showNotice(`${file.name}: image size must be between 1 byte and 2 MB for JSON upload.`);
+      showNotice(`${file.name}: image size must be between 1 byte and 25 MB.`);
       continue;
     }
     try {
-      const dataUrl = await readDataUrl(file);
-      const dimensions = await readImageDimensions(dataUrl);
-      const assetRole = "reference";
-      const storageKey = `browser/${crypto.randomUUID()}/${file.name.replaceAll("/", "_")}`;
-      const registered = await sendAction("register_asset", {
-        project_id: state.projectId,
-        name: file.name,
-        asset_type: "image",
-        mime_type: file.type,
-        file_size: file.size,
-        storage_provider: "custom",
-        storage_key: storageKey,
-        width: dimensions.width,
-        height: dimensions.height,
-        metadata: {
-          source: "framecraft_browser_upload",
-          image_data: dataUrl,
-          role: assetRole,
-        },
-      });
-      if (!registered.asset_id) throw new Error("Asset registration response did not include an asset ID.");
-      const asset = {
-        assetId: registered.asset_id,
-        id: registered.asset_id,
-        name: registered.name || file.name,
-        dataUrl,
-        url: registered.url || null,
-        fileSize: file.size,
-        mimeType: file.type,
-        role: assetRole,
-      };
+      const asset = await uploadImage(file, role);
       scene.assets.push(asset);
+      uploadedCount += 1;
       state.assetLibrary.unshift(asset);
       renderTimeline();
       renderAssetLibrary();
@@ -1640,6 +2300,7 @@ async function addImagesToScene(scene, fileList) {
       showNotice(`${file.name}: ${error.message}`);
     }
   }
+  return uploadedCount;
 }
 
 function attachLibraryAsset(asset) {
@@ -1652,6 +2313,47 @@ function attachLibraryAsset(asset) {
   if (!attachAssetToScene(scene, asset)) return;
   renderTimeline();
   renderAssetLibrary();
+}
+
+async function useLastFrameAsNextStart(scene, video) {
+  const index = state.segments.findIndex((item) => item.id === scene.id);
+  const nextScene = state.segments[index + 1];
+  if (!nextScene) {
+    showNotice("This is the last scene; there is no next scene to link.");
+    return;
+  }
+  try {
+    if (!Number.isFinite(video.duration) || video.duration <= 0) {
+      await new Promise((resolve, reject) => {
+        video.addEventListener("loadedmetadata", resolve, { once: true });
+        video.addEventListener("error", () => reject(new Error("Could not load this clip.")), { once: true });
+      });
+    }
+    video.currentTime = Math.max(0, video.duration - 0.08);
+    await new Promise((resolve, reject) => {
+      video.addEventListener("seeked", resolve, { once: true });
+      video.addEventListener("error", () => reject(new Error("Could not seek to the final frame.")), { once: true });
+    });
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    if (!canvas.width || !canvas.height) throw new Error("The clip has no readable video frame.");
+    canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!blob) throw new Error("Could not capture a frame from this clip.");
+    const file = new File([blob], `scene-${scene.sequence}-last-frame.png`, { type: "image/png" });
+    const previousStartFrames = nextScene.assets.filter((asset) => asset.role === "first_frame");
+    nextScene.assets = nextScene.assets.filter((asset) => asset.role !== "first_frame");
+    const uploaded = await addImagesToScene(nextScene, [file], "first_frame");
+    if (!uploaded) {
+      nextScene.assets.push(...previousStartFrames);
+      renderTimeline();
+      return;
+    }
+    showNotice(`Scene ${scene.sequence}'s last frame is now the start frame for scene ${nextScene.sequence}.`, "success");
+  } catch (error) {
+    showNotice(error.message);
+  }
 }
 
 async function saveScene(scene) {
@@ -1746,13 +2448,38 @@ async function createProject() {
   }
 }
 
+async function deleteSelectedProject() {
+  const projectId = state.projectId;
+  if (!projectId) {
+    showNotice("Choose a project before deleting it.");
+    return;
+  }
+  const project = state.projects.find((item) => item.id === projectId);
+  if (!window.confirm(`Permanently delete "${project?.name || "this project"}" and its generated videos? This cannot be undone.`)) {
+    return;
+  }
+  ui.deleteProject.disabled = true;
+  try {
+    await adminRequest(`/prompting/projects/${encodeURIComponent(projectId)}`, { method: "DELETE" });
+    await loadProjects();
+    await loadProject(null);
+    showNotice("Project deleted.", "success");
+  } catch (error) {
+    showNotice(error.message);
+  } finally {
+    ui.deleteProject.disabled = false;
+  }
+}
+
 async function generateScenes() {
   if (!state.projectId || state.segments.length === 0) {
     showNotice("Choose a project with at least one scene before generating.");
     return;
   }
   const modelName = ui.model.value.trim();
-  const duration = Number(ui.duration.value);
+  const settings = generationSettings();
+  const duration = Number(settings.duration_seconds);
+  const workersCount = Number(ui.workerCount.value);
   if (!modelName || modelName.length > 100) {
     showNotice("Choose an active model from the model list.");
     return;
@@ -1761,8 +2488,13 @@ async function generateScenes() {
     showNotice("Clip duration must be greater than 0 and no more than 60 seconds.");
     return;
   }
-  if (state.segments.some((scene) => scene.assets.length > 30)) {
-    showNotice("A scene can have at most 30 image references.");
+  if (!Number.isInteger(workersCount) || workersCount < 1 || workersCount > 8) {
+    showNotice("Choose between 1 and 8 GPU workers.");
+    return;
+  }
+  const maxReferences = maxReferenceImages();
+  if (state.segments.some((scene) => scene.assets.length > maxReferences)) {
+    showNotice(`This model accepts at most ${maxReferences} reference images per scene.`);
     return;
   }
   ui.generateButton.disabled = true;
@@ -1791,19 +2523,13 @@ async function generateScenes() {
       project_id: state.projectId,
       model_name: modelName,
       idempotency_key: crypto.randomUUID(),
-      settings: {},
+      settings: { workers_count: workersCount },
       clips: state.segments.map((scene) => ({
         sequence: scene.sequence,
         segment_id: scene.id,
         prompt: scene.prompt,
         model_name: modelName,
-        settings: {
-          resolution: ui.resolution.value,
-          duration_seconds: duration,
-          fps: 24,
-          quality: ui.quality.value,
-          aspect_ratio: "16:9",
-        },
+        settings,
         assets: scene.assets.map((asset, index) => ({
           asset_id: asset.assetId,
           role: asset.role || "reference",
@@ -1819,6 +2545,7 @@ async function generateScenes() {
     });
     ui.jobStatus.textContent = `${result.status || "queued"} · ${result.total_clips} clips`;
     ui.jobStatus.classList.remove("hidden");
+    ui.cancelGenerationButton.classList.remove("hidden");
     ui.assembleButton.classList.add("hidden");
     renderTimeline();
     showNotice(`Generation job queued (${result.job_id}).`, "success");
@@ -1826,6 +2553,11 @@ async function generateScenes() {
     scheduleJobPoll(1500);
   } catch (error) {
     showNotice(error.message);
+    if (/insufficient credits|low credits|required:/i.test(error.message)) {
+      ui.subscriptionPrompt.classList.remove("hidden");
+      ui.subscriptionPromptTitle.textContent = "Low credits";
+      ui.subscriptionPromptCopy.textContent = "This project needs more credits than your current balance. Buy a plan to continue.";
+    }
   } finally {
     ui.generateButton.disabled = !state.projectId || state.segments.length === 0 || !ui.model.value;
   }
@@ -1838,7 +2570,7 @@ function scheduleJobPoll(delay = 3500) {
 }
 
 async function refreshJob() {
-  if (!state.activeJobId || !state.socket || state.socket.readyState !== WebSocket.OPEN) return;
+  if (!state.activeJobId) return;
   const jobId = state.activeJobId;
   try {
     const job = await sendAction("get_generation_job", { job_id: jobId });
@@ -1849,9 +2581,19 @@ async function refreshJob() {
       const clip = clipsBySequence.get(scene.sequence);
       if (clip) scene.clip = clip;
     });
-    ui.jobStatus.textContent = `${job.status} · ${job.completed_clips || 0}/${job.total_clips || 0} complete`;
+    const gpuUptime = Number(job.gpu_seconds);
+    ui.jobStatus.textContent = `${job.status} · ${job.completed_clips || 0}/${job.total_clips || 0} complete${Number.isFinite(gpuUptime) ? ` · ${gpuUptime.toFixed(1)} GPU sec` : ""}`;
     ui.jobStatus.classList.remove("hidden");
     ui.assembleButton.classList.toggle("hidden", !["completed", "partial"].includes(job.status));
+    ui.cancelGenerationButton.classList.toggle(
+      "hidden",
+      !["pending", "queued", "processing"].includes(job.status),
+    );
+    if (job.status === "completed" || job.status === "partial") {
+      const project = await sendAction("get_project", { project_id: state.projectId });
+      state.hasFinalVideo = Boolean(project.has_final_video);
+      ui.downloadVideo.classList.toggle("hidden", !state.hasFinalVideo);
+    }
     renderTimeline();
     if (terminalJobStates.has(job.status)) {
       showNotice(`Generation finished with status: ${job.status}.`, job.status === "completed" ? "success" : "error");
@@ -1887,11 +2629,113 @@ async function assembleVideo() {
   }
 }
 
+async function cancelGeneration() {
+  if (!state.activeJobId) return;
+  ui.cancelGenerationButton.disabled = true;
+  try {
+    const result = await sendAction("cancel_generation", {
+      job_id: state.activeJobId,
+      reason: "Canceled by user",
+    });
+    ui.jobStatus.textContent = result.status || "canceled";
+    showNotice("Generation stop requested.", "success");
+    scheduleJobPoll(0);
+  } catch (error) {
+    showNotice(`Could not stop generation: ${error.message}`);
+  } finally {
+    ui.cancelGenerationButton.disabled = false;
+  }
+}
+
+async function playPlaylistItem() {
+  const clip = state.playlist[state.playlistIndex];
+  if (!clip) {
+    ui.playlistPlayer.pause();
+    ui.playlistPlayerWrap.classList.add("hidden");
+    return;
+  }
+  ui.playlistPlayerWrap.classList.remove("hidden");
+  ui.playlistCaption.textContent = `Scene ${clip.sequence} · ${clip.title}`;
+  ui.playlistPlayer.src = clip.output_url;
+  ui.playlistPlayer.load();
+  try {
+    await ui.playlistPlayer.play();
+  } catch (error) {
+    showNotice(`Could not play scene ${clip.sequence}: ${error.message}`);
+  }
+}
+
+async function playAllClips() {
+  state.playlist = state.segments
+    .filter((scene) => scene.clip?.output_url)
+    .sort((left, right) => left.sequence - right.sequence)
+    .map((scene) => ({
+      sequence: scene.sequence,
+      title: scene.title,
+      output_url: scene.clip.output_url,
+    }));
+  if (!state.playlist.length) {
+    showNotice("There are no generated clips to play yet.");
+    return;
+  }
+  state.playlistIndex = 0;
+  await playPlaylistItem();
+}
+
+async function downloadAllClips() {
+  if (!state.projectId) return showNotice("Choose a project before downloading clips.");
+  try {
+    const response = await authenticatedFetch(
+      `/prompting/projects/${encodeURIComponent(state.projectId)}/download`,
+      { headers: { Authorization: `Bearer ${state.token}` } },
+    );
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new Error(parseErrorBody(body, `Download failed (HTTP ${response.status}).`));
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${(ui.canvasTitle.textContent || "project").replace(/[^a-z0-9_-]+/gi, "-")}-clips.zip`;
+    link.click();
+    URL.revokeObjectURL(url);
+  } catch (error) {
+    showNotice(error.message);
+  }
+}
+
+async function downloadFinalVideo() {
+  if (!state.projectId || !state.hasFinalVideo) return;
+  try {
+    const response = await authenticatedFetch(
+      `/prompting/projects/${encodeURIComponent(state.projectId)}/video`,
+      { headers: { Authorization: `Bearer ${state.token}` } },
+    );
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new Error(parseErrorBody(body, `Download failed (HTTP ${response.status}).`));
+    }
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${(ui.canvasTitle.textContent || "project").replace(/[^a-z0-9_-]+/gi, "-")}.mp4`;
+    link.click();
+    URL.revokeObjectURL(url);
+  } catch (error) {
+    showNotice(error.message);
+  }
+}
+
 function signOut(reason = "") {
   if (state.tokenExpiryTimer) clearTimeout(state.tokenExpiryTimer);
   state.tokenExpiryTimer = null;
   if (state.pollTimer) clearTimeout(state.pollTimer);
   state.pollTimer = null;
+  if (state.adminMessagesTimer) clearInterval(state.adminMessagesTimer);
+  state.adminMessagesTimer = null;
+  if (state.adminToastTimer) clearTimeout(state.adminToastTimer);
+  state.adminToastTimer = null;
   if (state.pendingRequest) {
     clearTimeout(state.pendingRequest.timeout);
     state.pendingRequest.reject(new Error("Signed out before the realtime action completed."));
@@ -1922,13 +2766,19 @@ function signOut(reason = "") {
   ui.authPanel.classList.remove("hidden");
   ui.studio.classList.add("hidden");
   ui.studio.classList.remove("sidebar-collapsed");
-  ui.adminPanel.classList.add("hidden");
-  ui.sidebarToggle.classList.add("hidden");
+  if (ui.adminPanel) ui.adminPanel.classList.add("hidden");
+  ui.leftSidebarToggles.classList.add("hidden");
+  ui.mediaToggle.classList.add("hidden");
   ui.primaryNav.classList.add("hidden");
   ui.profileToggle.classList.add("hidden");
   ui.profileSidebar.classList.add("hidden");
-  ui.sidebarToggle.textContent = "Hide controls";
+  ui.timelineSidebar.classList.add("hidden");
+  ui.mediaSidebar.classList.add("hidden");
+  ui.studio.classList.remove("sidebar-collapsed");
   ui.sidebarToggle.setAttribute("aria-expanded", "true");
+  ui.timelineToggle.setAttribute("aria-expanded", "false");
+  ui.mediaToggle.setAttribute("aria-expanded", "false");
+  ui.profileToggle.setAttribute("aria-expanded", "false");
   ui.signoutButton.classList.add("hidden");
   ui.roleIndicator.classList.add("hidden");
   ui.connectButton.classList.remove("hidden");
@@ -1963,9 +2813,13 @@ ui.loginForm.addEventListener("submit", async (event) => {
 });
 
 ui.connectButton.addEventListener("click", connectSocket);
-ui.refreshAdmin.addEventListener("click", loadAdminData);
+if (ui.refreshAdmin) ui.refreshAdmin.addEventListener("click", loadAdminData);
 ui.sidebarToggle.addEventListener("click", toggleSidebar);
+ui.timelineToggle.addEventListener("click", toggleTimelineSidebar);
+ui.timelineClose.addEventListener("click", toggleSidebar);
 ui.profileToggle.addEventListener("click", () => {
+  ui.mediaSidebar.classList.add("hidden");
+  ui.mediaToggle.setAttribute("aria-expanded", "false");
   const isHidden = ui.profileSidebar.classList.toggle("hidden");
   ui.profileToggle.setAttribute("aria-expanded", String(!isHidden));
   if (!isHidden && !state.accountOverview) {
@@ -1976,31 +2830,93 @@ ui.profileClose.addEventListener("click", () => {
   ui.profileSidebar.classList.add("hidden");
   ui.profileToggle.setAttribute("aria-expanded", "false");
 });
-ui.adminDetailClose.addEventListener("click", () => {
-  ui.adminUserDetail.close();
-  state.activeAdminUserId = null;
+ui.mediaToggle.addEventListener("click", () => {
+  ui.profileSidebar.classList.add("hidden");
+  ui.profileToggle.setAttribute("aria-expanded", "false");
+  const isHidden = ui.mediaSidebar.classList.toggle("hidden");
+  ui.mediaToggle.setAttribute("aria-expanded", String(!isHidden));
 });
+ui.mediaClose.addEventListener("click", () => {
+  ui.mediaSidebar.classList.add("hidden");
+  ui.mediaToggle.setAttribute("aria-expanded", "false");
+});
+ui.mediaUpload.addEventListener("change", () => {
+  uploadImagesToLibrary(ui.mediaUpload.files);
+});
+function isFileDrag(event) {
+  return Array.from(event.dataTransfer?.types || []).includes("Files");
+}
+
+ui.mediaSidebar.addEventListener("dragover", (event) => {
+  if (ui.studio.classList.contains("hidden") || !isFileDrag(event)) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "copy";
+  ui.mediaSidebar.classList.add("is-drop-target");
+});
+ui.mediaSidebar.addEventListener("dragleave", (event) => {
+  if (!ui.mediaSidebar.contains(event.relatedTarget)) {
+    ui.mediaSidebar.classList.remove("is-drop-target");
+  }
+});
+ui.mediaSidebar.addEventListener("drop", (event) => {
+  if (ui.studio.classList.contains("hidden") || !isFileDrag(event)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  ui.mediaSidebar.classList.remove("is-drop-target");
+  uploadImagesToLibrary(event.dataTransfer.files);
+});
+document.addEventListener("dragover", (event) => {
+  if (!state.token || ui.studio.classList.contains("hidden") || !isFileDrag(event)) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "copy";
+});
+document.addEventListener("drop", (event) => {
+  if (!state.token || ui.studio.classList.contains("hidden") || !event.dataTransfer?.files.length) return;
+  if (event.target.closest?.(".scene-card, #media-sidebar")) return;
+  event.preventDefault();
+  uploadImagesToLibrary(event.dataTransfer.files);
+});
+if (ui.adminDetailClose) {
+  ui.adminDetailClose.addEventListener("click", () => {
+    ui.adminUserDetail.close();
+    state.activeAdminUserId = null;
+  });
+}
 ui.themeToggle.addEventListener("click", () => {
   applyTheme(document.body.dataset.theme === "dark" ? "light" : "dark");
 });
-ui.adminEditorForm.addEventListener("submit", submitAdminEditor);
-ui.adminEditorClose.addEventListener("click", () => {
-  ui.adminEditor.close();
-  state.activeAdminEditor = null;
-});
-ui.adminEditorCancel.addEventListener("click", () => {
-  ui.adminEditor.close();
-  state.activeAdminEditor = null;
-});
-document.querySelectorAll("[data-admin-add]").forEach((button) => {
-  button.addEventListener("click", () => openAdminEditor(button.dataset.adminAdd));
-});
+if (ui.adminEditorForm) {
+  ui.adminEditorForm.addEventListener("submit", submitAdminEditor);
+  ui.adminEditorClose.addEventListener("click", () => {
+    ui.adminEditor.close();
+    state.activeAdminEditor = null;
+  });
+  ui.adminEditorCancel.addEventListener("click", () => {
+    ui.adminEditor.close();
+    state.activeAdminEditor = null;
+  });
+  ui.modelConfigImportForm.addEventListener("submit", importModelConfiguration);
+  ui.vastAIForm.addEventListener("submit", saveVastAISettings);
+  document.querySelectorAll("[data-admin-add]").forEach((button) => {
+    button.addEventListener("click", () => openAdminEditor(button.dataset.adminAdd));
+  });
+  document.querySelectorAll("[data-admin-search], [data-admin-state], [data-admin-sort]").forEach((control) => {
+    const eventName = control.matches("[data-admin-search]") ? "input" : "change";
+    control.addEventListener(eventName, () => {
+      const key = control.dataset.adminSearch || control.dataset.adminState || control.dataset.adminSort;
+      const resource = adminResources[key];
+      if (resource) renderAdminRows(resource, filterAdminItems(key));
+    });
+  });
+}
 ui.signoutButton.addEventListener("click", signOut);
 ui.splitButton.addEventListener("click", splitPrompt);
 ui.createProject.addEventListener("click", createProject);
+ui.deleteProject.addEventListener("click", deleteSelectedProject);
 ui.refreshProjects.addEventListener("click", () => loadProjects().catch((error) => showNotice(error.message)));
 ui.generateButton.addEventListener("click", generateScenes);
 ui.assembleButton.addEventListener("click", assembleVideo);
+ui.cancelGenerationButton.addEventListener("click", cancelGeneration);
 
 ui.projects.addEventListener("change", async () => {
   try {
@@ -2016,10 +2932,30 @@ ui.projects.addEventListener("change", async () => {
 
 ui.assetTarget.addEventListener("change", renderAssetLibrary);
 ui.model.addEventListener("change", updateCreditEstimate);
-ui.duration.addEventListener("input", updateCreditEstimate);
-ui.quality.addEventListener("change", updateCreditEstimate);
+ui.model.addEventListener("change", renderModelControls);
+ui.workerCount.addEventListener("input", updateCreditEstimate);
+ui.playAll.addEventListener("click", playAllClips);
+ui.downloadAll.addEventListener("click", downloadAllClips);
+ui.downloadVideo.addEventListener("click", downloadFinalVideo);
+ui.playlistPlayer.addEventListener("ended", () => {
+  state.playlistIndex += 1;
+  if (state.playlistIndex < state.playlist.length) playPlaylistItem();
+  else ui.playlistPlayerWrap.classList.add("hidden");
+});
 
 applyTheme(localStorage.getItem("framecraft.theme") || "dark");
+
+const savedTimelineWidth = Number(localStorage.getItem("framecraft.timeline.width"));
+const savedTimelineHeight = Number(localStorage.getItem("framecraft.timeline.height"));
+if (savedTimelineWidth > 200) ui.timelineSidebar.style.width = `${savedTimelineWidth}px`;
+if (savedTimelineHeight > 200) ui.timelineSidebar.style.height = `${savedTimelineHeight}px`;
+new ResizeObserver(() => {
+  const bounds = ui.timelineSidebar.getBoundingClientRect();
+  if (bounds.width > 0 && bounds.height > 0) {
+    localStorage.setItem("framecraft.timeline.width", String(Math.round(bounds.width)));
+    localStorage.setItem("framecraft.timeline.height", String(Math.round(bounds.height)));
+  }
+}).observe(ui.timelineSidebar);
 
 async function restoreSession() {
   const savedToken = sessionStorage.getItem("framecraft.access_token");

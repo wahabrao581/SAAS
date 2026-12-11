@@ -1,9 +1,6 @@
 from importlib import import_module
-from pathlib import Path
-
 from fastapi import APIRouter
 
-from fapix.core.homepage import router as _fapix_homepage_router
 from apps.auth.urls import router as auth_router
 from apps.realtime.urls import router as realtime_router
 from apps.providers.urls import router as providers_router

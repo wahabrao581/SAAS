@@ -37,6 +37,29 @@
           <p class="muted">Your latest projects first, with prompts kept in scene order.</p>
         </section>
         <div id="page-message" class="notice hidden" role="status" aria-live="polite"></div>
+        <div class="history-tools" role="search">
+          <label class="sr-only" for="history-search">Search projects and prompts</label>
+          <input id="history-search" type="search" placeholder="Search project names and prompts">
+          <label class="sr-only" for="history-status">Filter by project status</label>
+          <select id="history-status" class="select-control">
+            <option value="">All statuses</option>
+            <option value="draft">Draft</option>
+            <option value="ready">Ready</option>
+            <option value="generating">Generating</option>
+            <option value="completed">Completed</option>
+            <option value="failed">Failed</option>
+            <option value="archived">Archived</option>
+          </select>
+          <label class="sr-only" for="history-sort">Sort projects</label>
+          <select id="history-sort" class="select-control">
+            <option value="updated_desc">Recently updated</option>
+            <option value="updated_asc">Oldest updated</option>
+            <option value="name_asc">Name A–Z</option>
+            <option value="name_desc">Name Z–A</option>
+            <option value="scenes_desc">Most scenes</option>
+            <option value="scenes_asc">Fewest scenes</option>
+          </select>
+        </div>
         <div id="history-list" class="history-list">
           <p class="empty-note">Loading project history…</p>
         </div>

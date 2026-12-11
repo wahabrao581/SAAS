@@ -7,6 +7,7 @@ from apps.auth.permissions import (
 from fapix.viewsets.websocket import WebSocketApiView
 
 from . import services
+from .storage import media_url
 
 from .schemas import (
     ProjectCreateSchema,
@@ -69,6 +70,7 @@ class PromptingActionMixin:
         "get_project": [IsAuthenticated],
         "update_project": [IsAuthenticated],
         "archive_project": [IsAuthenticated],
+        "delete_project": [IsAuthenticated],
 
         "split_prompt": [IsAuthenticated],
         "get_prompt_segments": [IsAuthenticated],
@@ -179,6 +181,7 @@ class PromptingActionMixin:
             "total_scenes": project.total_scenes,
             "total_generated_clips": project.total_generated_clips,
             "final_video_url": project.final_video_url,
+            "has_final_video": bool(project.final_video_storage_key),
         }
 
     async def action_update_project(
@@ -217,6 +220,20 @@ class PromptingActionMixin:
         return {
             "project_id": str(project.id),
             "status": project.status,
+        }
+
+    async def action_delete_project(
+        self,
+        payload: dict,
+        params: dict = None,
+    ):
+        await services.delete_project(
+            self._get_user_id(),
+            payload["project_id"],
+        )
+        return {
+            "project_id": str(payload["project_id"]),
+            "deleted": True,
         }
 
     # ======================================================
@@ -349,7 +366,7 @@ class PromptingActionMixin:
             "name": asset.name,
             "storage_provider": asset.storage_provider,
             "storage_key": asset.storage_key,
-            "url": asset.url,
+            "url": media_url(asset.id, self._get_user_id()),
         }
 
     async def action_list_assets(
@@ -370,7 +387,7 @@ class PromptingActionMixin:
                     "name": asset.name,
                     "asset_type": asset.asset_type,
                     "mime_type": asset.mime_type,
-                    "url": asset.url,
+                    "url": media_url(asset.id, self._get_user_id()),
                     "file_size": asset.file_size,
                 }
                 for asset in assets
@@ -441,6 +458,7 @@ class PromptingActionMixin:
             "failed_clips": job.failed_clips,
             "estimated_credits": str(job.estimated_credits),
             "actual_credits": str(job.actual_credits),
+            "gpu_seconds": str(job.gpu_seconds),
             "error_message": job.error_message,
         }
 

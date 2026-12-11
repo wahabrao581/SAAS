@@ -50,6 +50,21 @@ router.add_api_route(
 )
 router.add_api_route("/estimate", account_views.estimate_credits, methods=["POST"])
 router.add_api_route(
+    "/messages",
+    account_views.submit_support_message,
+    methods=["POST"],
+)
+router.add_api_route(
+    "/admin/messages",
+    account_views.admin_support_messages,
+    methods=["GET"],
+)
+router.add_api_route(
+    "/admin/messages/{message_id}",
+    account_views.admin_reply_support_message,
+    methods=["PATCH"],
+)
+router.add_api_route(
     "/admin/users/{user_id}",
     account_views.admin_user_details,
     methods=["GET"],

@@ -1,0 +1,14 @@
+fastapi>=0.115
+uvicorn[standard]>=0.34
+fapix>=0.1
+tortoise-orm>=0.25
+aerich>=0.8
+celery[redis]>=5.4
+redis>=5.2
+pydantic[email]>=2.10
+pydantic-settings>=2.7
+python-jose[cryptography]>=3.3
+passlib[bcrypt]>=1.7.4
+python-multipart>=0.0.20
+python-dotenv>=1.0
+httpx>=0.28

@@ -265,7 +265,7 @@ class PaymentStatusUpdate(BaseModel):
 
 class CreditEstimateRequest(BaseModel):
     model_name: str = Field(min_length=1, max_length=100)
-    quality: Literal["standard", "high", "ultra"] = "standard"
+    quality: str = "standard"
     duration_seconds: Decimal = Field(gt=0, le=60)
     scene_count: int = Field(gt=0, le=1000)
 
@@ -288,3 +288,11 @@ class AdminSubscriptionAssignment(BaseModel):
 
 class AdminPaymentConfirmation(BaseModel):
     provider_payment_id: str | None = Field(default=None, max_length=255)
+
+
+class SupportMessageCreate(BaseModel):
+    message: str = Field(min_length=3, max_length=4000)
+
+
+class SupportMessageReply(BaseModel):
+    admin_reply: str = Field(min_length=1, max_length=4000)

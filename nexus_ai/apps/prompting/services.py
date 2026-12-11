@@ -1,12 +1,13 @@
 import re
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from tortoise.transactions import in_transaction
+from tortoise.expressions import Q
 
 from apps.auth.models import User
-from .config import get_model_credit_rate
+from apps.subscriptions.models import CreditReservation
 from .models import (
     Asset,
     ClipAsset,
@@ -106,6 +107,46 @@ async def archive_project(
     return project
 
 
+async def delete_project(user_id: UUID, project_id: UUID) -> None:
+    project = await _owned_project(user_id, project_id)
+    active_jobs = await GenerationJob.filter(
+        project_id=project.id,
+        status__in=[
+            JobStatus.PENDING.value,
+            JobStatus.QUEUED.value,
+            JobStatus.PROCESSING.value,
+            JobStatus.GENERATING.value,
+            JobStatus.ASSEMBLING.value,
+        ],
+    ).exists()
+    if active_jobs:
+        raise ValueError("Stop active generation before deleting this project.")
+
+    clips = await VideoClip.filter(project_id=project.id)
+    storage_keys = [
+        clip.output_storage_key for clip in clips if clip.output_storage_key
+    ]
+    if project.final_video_storage_key:
+        storage_keys.append(project.final_video_storage_key)
+
+    if storage_keys:
+        await Asset.filter(
+            user_id=user_id,
+            storage_key__in=storage_keys,
+        ).update(is_deleted=True)
+    await project.delete()
+
+    from .storage import media_path
+
+    for storage_key in storage_keys:
+        try:
+            media_path(storage_key).unlink(missing_ok=True)
+        except OSError as exc:
+            raise RuntimeError(
+                "Project was deleted, but generated media cleanup failed."
+            ) from exc
+
+
 def _split_prompt(prompt: str, separator_mode: str) -> list[str]:
     text = prompt.strip()
     if not text:
@@ -120,13 +161,20 @@ def _split_prompt(prompt: str, separator_mode: str) -> list[str]:
 
     if separator_mode == "numbered":
         parts = numbered_parts if has_numbered_markers else [text]
+    elif separator_mode == "each_line":
+        parts = text.splitlines()
     elif separator_mode == "blank_lines":
         parts = re.split(r"\n\s*\n+", text)
     elif separator_mode == "auto":
         if has_numbered_markers:
             parts = numbered_parts
         else:
-            parts = re.split(r"\n\s*\n+", text)
+            blank_line_parts = re.split(r"\n\s*\n+", text)
+            parts = (
+                blank_line_parts
+                if len(blank_line_parts) > 1
+                else text.splitlines()
+            )
     else:
         raise ValueError("Unsupported prompt separator mode.")
 
@@ -275,10 +323,10 @@ async def get_project_assets(
 ) -> list[Asset]:
     await _owned_project(user_id, project_id)
     return await Asset.filter(
-        project_id=project_id,
         user_id=user_id,
         is_deleted=False,
-    ).order_by("-created_at")
+        asset_type="image",
+    ).filter(Q(project_id=project_id) | Q(project_id__isnull=True)).order_by("-created_at")
 
 
 async def delete_asset(user_id: UUID, asset_id: UUID) -> Asset:
@@ -291,27 +339,35 @@ async def delete_asset(user_id: UUID, asset_id: UUID) -> Asset:
         raise AssetNotFound("Asset not found.")
     asset.is_deleted = True
     await asset.save(update_fields=["is_deleted"])
+    if asset.storage_provider == "local":
+        from .storage import media_path
+
+        try:
+            media_path(asset.storage_key).unlink(missing_ok=True)
+        except OSError as exc:
+            raise RuntimeError("Asset was removed, but its file could not be deleted.") from exc
     return asset
 
 
 async def _clip_credit_estimate(
-    model_name: str,
     duration_seconds: float,
-    quality: str,
 ) -> Decimal:
-    rate = await get_model_credit_rate(model_name, quality)
-    return (rate * Decimal(str(duration_seconds))).quantize(
+    return (Decimal(str(duration_seconds)) * Decimal("11")).quantize(
         Decimal("0.0001"),
         rounding=ROUND_HALF_UP,
     )
 
 
 async def _require_model_access(user_id: UUID, model_name: str) -> None:
+    from apps.providers.models import ProviderModel
+
     user = await User.get_or_none(id=user_id)
     if user is None:
         raise ValueError("User account was not found.")
     if user.allowed_models is not None and model_name not in user.allowed_models:
         raise ValueError(f"Your account does not have access to model {model_name!r}.")
+    if not await ProviderModel.filter(name=model_name, is_active=True).exists():
+        raise ValueError(f"Model {model_name!r} is unavailable.")
 
 
 async def _existing_job_for_key(
@@ -322,6 +378,45 @@ async def _existing_job_for_key(
         user_id=user_id,
         idempotency_key=idempotency_key,
     ).first()
+
+
+async def _matches_generation_request(job: GenerationJob, data) -> bool:
+    if (
+        job.project_id != data.project_id
+        or job.model_name != data.model_name
+        or job.total_clips != len(data.clips)
+        or job.settings != data.settings
+    ):
+        return False
+    stored_clips = await VideoClip.filter(job_id=job.id).order_by("sequence")
+    requested_clips = sorted(data.clips, key=lambda clip: clip.sequence)
+    if len(stored_clips) != len(requested_clips):
+        return False
+    for stored, requested in zip(stored_clips, requested_clips):
+        if (
+            stored.sequence != requested.sequence
+            or stored.prompt != requested.prompt
+            or stored.segment_id != requested.segment_id
+            or stored.settings != requested.settings.model_dump(mode="json")
+        ):
+            return False
+        stored_assets = await ClipAsset.filter(clip_id=stored.id).order_by(
+            "sequence",
+            "role",
+        )
+        requested_assets = sorted(
+            requested.assets,
+            key=lambda asset: (asset.sequence, asset.role, str(asset.asset_id)),
+        )
+        if [
+            (str(link.asset_id), link.role, link.sequence)
+            for link in stored_assets
+        ] != [
+            (str(asset.asset_id), asset.role, asset.sequence)
+            for asset in requested_assets
+        ]:
+            return False
+    return True
 
 
 async def submit_generation_job(user_id: UUID, data) -> GenerationJob:
@@ -335,11 +430,7 @@ async def submit_generation_job(user_id: UUID, data) -> GenerationJob:
 
     existing = await _existing_job_for_key(user_id, data.idempotency_key)
     if existing is not None:
-        if (
-            existing.project_id != data.project_id
-            or existing.model_name != data.model_name
-            or existing.total_clips != len(data.clips)
-        ):
+        if not await _matches_generation_request(existing, data):
             raise IdempotencyConflict(
                 "Idempotency key was already used for a different generation request."
             )
@@ -380,12 +471,12 @@ async def submit_generation_job(user_id: UUID, data) -> GenerationJob:
 
     estimates = []
     for clip in data.clips:
-        estimates.append(await _clip_credit_estimate(
-            clip.model_name,
-            clip.settings.duration_seconds,
-            clip.settings.quality,
-        ))
+        estimates.append(await _clip_credit_estimate(clip.settings.duration_seconds))
     estimated_credits = sum(estimates, Decimal("0"))
+    workers_count = data.settings.get("workers_count", 1)
+    if not isinstance(workers_count, int) or not 1 <= workers_count <= 8:
+        raise ValueError("workers_count must be an integer between 1 and 8.")
+    reserved_credits = estimated_credits
 
     try:
         async with in_transaction() as connection:
@@ -436,7 +527,11 @@ async def submit_generation_job(user_id: UUID, data) -> GenerationJob:
             data.idempotency_key,
         )
         if concurrent_job is not None:
-            return concurrent_job
+            if await _matches_generation_request(concurrent_job, data):
+                return concurrent_job
+            raise IdempotencyConflict(
+                "Idempotency key was already used for a different generation request."
+            )
         raise
 
     from apps.subscriptions.services import reserve_credits
@@ -444,7 +539,7 @@ async def submit_generation_job(user_id: UUID, data) -> GenerationJob:
     try:
         reservation = await reserve_credits(
             user_id=user_id,
-            amount=estimated_credits,
+            amount=reserved_credits,
             reference_id=str(job.id),
             idempotency_key=f"generation:{job.id}",
             metadata={"project_id": str(project.id)},
@@ -525,25 +620,6 @@ async def cancel_generation_job(
     ):
         return job
 
-    if job.credit_reservation_id is not None:
-        from apps.subscriptions.models import (
-            CreditReservation,
-            CreditReservationStatus,
-        )
-        from apps.subscriptions.services import release_reservation
-
-        reservation = await CreditReservation.get_or_none(
-            id=job.credit_reservation_id,
-        )
-        if (
-            reservation is not None
-            and reservation.status == CreditReservationStatus.RESERVED.value
-        ):
-            await release_reservation(
-                reservation.id,
-                reason="Generation job canceled",
-            )
-
     now = datetime.now(timezone.utc)
     job.status = JobStatus.CANCELED.value
     job.completed_at = now
@@ -560,6 +636,32 @@ async def cancel_generation_job(
         status=ClipStatus.CANCELED.value,
         completed_at=now,
     )
+    active_clips = await VideoClip.filter(
+        job_id=job.id,
+        status__in=[
+            ClipStatus.PROCESSING.value,
+            ClipStatus.GENERATING.value,
+            ClipStatus.DOWNLOADING.value,
+        ],
+    ).exists()
+    if not active_clips:
+        clips = await VideoClip.filter(job_id=job.id)
+        job.gpu_seconds = sum(
+            (clip.gpu_seconds for clip in clips),
+            Decimal("0"),
+        )
+        job.actual_credits = sum(
+            (clip.actual_credits for clip in clips),
+            Decimal("0"),
+        )
+        await job.save(update_fields=["gpu_seconds", "actual_credits", "updated_at"])
+        if job.credit_reservation_id is not None:
+            from apps.subscriptions.services import consume_reservation
+
+            await consume_reservation(
+                job.credit_reservation_id,
+                actual_amount=job.actual_credits,
+            )
     return job
 
 
@@ -574,6 +676,11 @@ async def request_video_assembly(
         raise JobNotFound("Generation job not found.")
     if job.status in (JobStatus.CANCELED.value, JobStatus.FAILED.value):
         raise ValueError("This generation job cannot be assembled.")
+    if job.status == JobStatus.ASSEMBLING.value:
+        return job
+    project = await VideoProject.get_or_none(id=job.project_id)
+    if project is not None and project.final_video_storage_key:
+        return job
 
     completed_clips = VideoClip.filter(
         job_id=job.id,
@@ -589,8 +696,20 @@ async def request_video_assembly(
     if clip_ids is not None and len(clips) != len(clip_ids):
         raise ValueError("One or more selected clips are unavailable.")
 
+    from apps.subscriptions.services import reserve_credits
+
+    assembly_reservation = await reserve_credits(
+        user_id=user_id,
+        amount=Decimal("20"),
+        reference_id=f"assembly:{job.id}",
+        idempotency_key=f"assembly:{job.id}:{uuid4()}",
+        expires_minutes=10080,
+        metadata={"project_id": str(job.project_id), "purpose": "final_video_assembly"},
+    )
+
     from .celery import assemble_video_task
 
+    previous_status = job.status
     job.status = JobStatus.ASSEMBLING.value
     await job.save(update_fields=["status", "updated_at"])
     try:
@@ -599,7 +718,15 @@ async def request_video_assembly(
             [str(clip.id) for clip in clips],
         )
     except Exception:
-        job.status = JobStatus.PROCESSING.value
+        from apps.subscriptions.models import CreditReservationStatus
+        from apps.subscriptions.services import release_reservation
+
+        if assembly_reservation.status == CreditReservationStatus.RESERVED.value:
+            await release_reservation(
+                assembly_reservation.id,
+                reason="Video assembly task could not be queued",
+            )
+        job.status = previous_status
         await job.save(update_fields=["status", "updated_at"])
         raise
     return job
@@ -614,10 +741,40 @@ async def complete_video_assembly(
     if job is None:
         raise JobNotFound("Generation job not found.")
 
+    completed_clips = await VideoClip.filter(
+        job_id=job.id,
+        status=ClipStatus.COMPLETED.value,
+    )
+    gpu_seconds = sum(
+        (clip.gpu_seconds for clip in completed_clips),
+        Decimal("0"),
+    )
+    actual_credits = sum(
+        (clip.actual_credits for clip in completed_clips),
+        Decimal("0"),
+    )
+
     if job.credit_reservation_id is not None:
         from apps.subscriptions.services import consume_reservation
 
-        await consume_reservation(job.credit_reservation_id)
+        await consume_reservation(
+            job.credit_reservation_id,
+            actual_amount=actual_credits,
+        )
+
+    assembly_reservation = await CreditReservation.filter(
+        user_id=job.user_id,
+        reference_id=f"assembly:{job.id}",
+        status="reserved",
+    ).order_by("-created_at").first()
+    if assembly_reservation is not None:
+        from apps.subscriptions.services import consume_reservation
+
+        await consume_reservation(
+            assembly_reservation.id,
+            actual_amount=Decimal("20"),
+        )
+        actual_credits += Decimal("20")
 
     async with in_transaction() as connection:
         project = await VideoProject.filter(
@@ -651,13 +808,15 @@ async def complete_video_assembly(
         )
 
         locked_job.status = JobStatus.COMPLETED.value
-        locked_job.actual_credits = locked_job.estimated_credits
+        locked_job.actual_credits = actual_credits
+        locked_job.gpu_seconds = gpu_seconds
         locked_job.completed_at = now
         await locked_job.save(
             using_db=connection,
             update_fields=[
                 "status",
                 "actual_credits",
+                "gpu_seconds",
                 "completed_at",
                 "updated_at",
             ],

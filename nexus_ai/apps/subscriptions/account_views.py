@@ -6,12 +6,12 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, status
+from tortoise.functions import Sum
 from tortoise.transactions import in_transaction
 
-from apps.auth.models import User
+from apps.auth.models import SupportMessage, User
 from apps.auth.permissions import IsSuperUser, get_current_active_user, permission_required
-from apps.prompting.config import ModelPricingNotConfigured, get_model_credit_rate
-from apps.prompting.models import Asset, ClipAsset, PromptSegment, VideoClip, VideoProject
+from apps.prompting.models import Asset, ClipAsset, GenerationJob, PromptSegment, VideoClip, VideoProject
 from apps.providers.models import ProviderModel
 
 from .models import (
@@ -30,6 +30,8 @@ from .schemas import (
     AdminPaymentConfirmation,
     AdminSubscriptionAssignment,
     CreditEstimateRequest,
+    SupportMessageCreate,
+    SupportMessageReply,
 )
 from .services import (
     adjust_credits,
@@ -61,23 +63,33 @@ async def account_overview(user: User = Depends(get_current_active_user)):
     subscription = await get_current_subscription(user.id)
     models = await ProviderModel.filter(is_active=True).order_by("name")
     plans = await get_available_plans()
-    visible_models = [
-        {
+    gpu_seconds = await GenerationJob.filter(
+        user_id=user.id,
+    ).annotate(total=Sum("gpu_seconds")).values_list("total", flat=True).first()
+    support_messages = await SupportMessage.filter(
+        user_id=user.id,
+    ).order_by("-created_at").limit(20)
+    visible_models = []
+    for model in models:
+        if user.allowed_models is not None and model.name not in user.allowed_models:
+            continue
+        capabilities = model.capabilities if isinstance(model.capabilities, dict) else {}
+        generation_config = {
+            key: value
+            for key, value in capabilities.items()
+            if key not in {"api_token", "credit_rates"}
+            and not key.endswith("_secret")
+        }
+        visible_models.append({
             "name": model.name,
             "display_name": model.display_name,
             "capabilities": {
                 key: value
-                for key, value in (
-                    model.capabilities
-                    if isinstance(model.capabilities, dict)
-                    else {}
-                ).items()
+                for key, value in capabilities.items()
                 if key != "credit_rates"
             },
-        }
-        for model in models
-        if user.allowed_models is None or model.name in user.allowed_models
-    ]
+            "generation_config": generation_config,
+        })
 
     return {
         "profile": {
@@ -88,6 +100,7 @@ async def account_overview(user: User = Depends(get_current_active_user)):
             "avatar_url": user.avatar_url,
             "role": user.role,
             "allowed_models": user.allowed_models,
+            "gpu_uptime_seconds": str(gpu_seconds or 0),
         },
         "credits": credits,
         "transactions": transactions,
@@ -107,6 +120,16 @@ async def account_overview(user: User = Depends(get_current_active_user)):
             else None
         ),
         "models": visible_models,
+        "support_messages": [
+            {
+                "id": str(message.id),
+                "message": message.message,
+                "admin_reply": message.admin_reply,
+                "status": message.status,
+                "created_at": message.created_at.isoformat(),
+            }
+            for message in support_messages
+        ],
         "plans": [
             {
                 "id": plan.id,
@@ -192,14 +215,7 @@ async def estimate_credits(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Your account does not have access to model {data.model_name!r}.",
         )
-    try:
-        rate = await get_model_credit_rate(data.model_name, data.quality)
-    except ModelPricingNotConfigured as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=str(exc),
-        ) from exc
-
+    rate = Decimal("11")
     per_scene = (rate * data.duration_seconds).quantize(
         Decimal("0.0001"),
         rounding=ROUND_HALF_UP,
@@ -235,6 +251,9 @@ async def admin_user_details(
     ).order_by("-created_at")
     payments = await Payment.filter(user_id=user.id).order_by("-created_at").limit(100)
     projects = await VideoProject.filter(user_id=user.id).order_by("-updated_at")
+    gpu_seconds = await GenerationJob.filter(
+        user_id=user.id,
+    ).annotate(total=Sum("gpu_seconds")).values_list("total", flat=True).first()
 
     return {
         "user": {
@@ -246,6 +265,7 @@ async def admin_user_details(
             "is_active": user.is_active,
             "is_verified": user.is_verified,
             "allowed_models": user.allowed_models,
+            "gpu_uptime_seconds": str(gpu_seconds or 0),
             "created_at": user.created_at,
         },
         "credits": credit_summary,
@@ -546,3 +566,59 @@ async def admin_confirm_payment(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+async def submit_support_message(
+    data: SupportMessageCreate,
+    user: User = Depends(get_current_active_user),
+):
+    message = await SupportMessage.create(
+        user_id=user.id,
+        message=data.message.strip(),
+    )
+    return {
+        "id": str(message.id),
+        "message": message.message,
+        "status": message.status,
+        "created_at": message.created_at.isoformat(),
+    }
+
+
+async def admin_support_messages(
+    _: User = Depends(admin_required),
+):
+    messages = await SupportMessage.all().select_related("user").order_by(
+        "-created_at",
+    ).limit(100)
+    return {
+        "messages": [
+            {
+                "id": str(message.id),
+                "user_id": str(message.user_id),
+                "email": message.user.email,
+                "message": message.message,
+                "admin_reply": message.admin_reply,
+                "status": message.status,
+                "created_at": message.created_at.isoformat(),
+            }
+            for message in messages
+        ],
+    }
+
+
+async def admin_reply_support_message(
+    message_id: UUID,
+    data: SupportMessageReply,
+    _: User = Depends(admin_required),
+):
+    message = await SupportMessage.get_or_none(id=message_id)
+    if message is None:
+        raise HTTPException(status_code=404, detail="Message not found.")
+    message.admin_reply = data.admin_reply.strip()
+    message.status = "replied"
+    await message.save(update_fields=["admin_reply", "status", "updated_at"])
+    return {
+        "id": str(message.id),
+        "admin_reply": message.admin_reply,
+        "status": message.status,
+    }

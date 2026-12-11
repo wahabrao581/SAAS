@@ -1,76 +1,78 @@
-Framecraft provider configuration examples
-==========================================
+Framecraft model configuration examples
+========================================
 
-IMPORTANT
----------
-The admin API stores provider metadata. `api_key_env` is the NAME of a server-side
-environment variable; never paste an API key or token into this form, this file,
-or provider `settings`. The provider CRUD endpoints do not provision GPUs or make
-the video worker call an arbitrary provider automatically. A worker adapter must
-implement the provider's API protocol and read the named secret from the server
-environment before generation can use that provider.
+Upload one JSON object or a JSON array in the Provider models section of the
+administrator page. The importer validates the shape and updates an existing
+model with the same id.
 
-RunPod-hosted LTX 2.5
----------------------
-In the admin panel, add a provider with fields matching this example:
+Direct Gradio
+-------------
 
 {
-  "name": "runpod-ltx",
-  "display_name": "RunPod - LTX 2.5",
-  "provider_type": "video_generation",
-  "base_url": "https://<your-runpod-endpoint>.proxy.runpod.net",
-  "api_key_env": "RUNPOD_API_KEY",
-  "is_active": true,
-  "settings": {
-    "deployment": "runpod-serverless",
-    "model": "ltx-2.5"
+  "id": "minimax-h3-turbo-gradio",
+  "name": "MiniMax H3 Turbo — Gradio",
+  "protocol": "gradio_queue",
+  "hosting_mode": "gradio",
+  "base_url": "https://your-gradio-host.example",
+  "api_endpoint": "start_generation",
+  "auth_type": "none",
+  "api_token": "",
+  "timeout_secs": 2700,
+  "max_retries": 3,
+  "supports_start_frame": true,
+  "supports_end_frame": true,
+  "max_reference_images": 3,
+  "supports_reference_labels": true,
+  "resolutions": ["360p (fastest)", "480p", "720p (slow)"],
+  "aspect_ratios": ["Auto (match image)", "16:9 Landscape", "9:16 Portrait"],
+  "durations": ["3 s", "5 s", "10 s"],
+  "quality_presets": ["Fast", "Balanced", "Quality"],
+  "supports_language": true,
+  "languages": ["English", "Chinese", "Hindi"],
+  "defaults": {
+    "sampler": "euler",
+    "flow_shift": 12,
+    "custom_steps": 0
   }
 }
 
-Then add a provider model:
+Authenticated Gradio
+--------------------
+
+Use the same model configuration, set `auth_type` to `bearer` or `header`, and
+provide an environment variable *name*:
 
 {
-  "provider_id": "<provider UUID returned by the providers list>",
-  "name": "ltx-2.5",
-  "display_name": "LTX 2.5",
-  "description": "LTX 2.5 hosted on the configured RunPod endpoint",
-  "capabilities": {
-    "video_generation": true
-  },
-  "is_active": true
+  "id": "private-gradio-model",
+  "name": "Private Gradio model",
+  "base_url": "https://private-gradio.example",
+  "api_token_env": "PRIVATE_GRADIO_TOKEN",
+  "auth_type": "bearer"
 }
 
-Set `RUNPOD_API_KEY` in the backend deployment's secret/environment manager.
-Do not set the variable to a real key in an example or commit it to source.
-The exact base URL and request format depend on your RunPod deployment and the
-adapter implemented by the generation worker.
+Set `PRIVATE_GRADIO_TOKEN` in the server's environment. Do not put its value in
+the JSON file. The importer rejects any non-empty `api_token`.
 
-Kaggle T4 behind a Cloudflare Tunnel or Gradio
-----------------------------------------------
-For a temporary development endpoint, the provider record can use a protected
-tunnel or Gradio app URL, for example:
+Vast.ai on-demand worker
+------------------------
 
 {
-  "name": "kaggle-t4-ltx",
-  "display_name": "Kaggle T4 - LTX 2.5",
-  "provider_type": "video_generation",
-  "base_url": "https://<your-protected-tunnel-host>",
-  "api_key_env": "KAGGLE_TUNNEL_API_KEY",
-  "is_active": false,
-  "settings": {
-    "deployment": "kaggle-t4",
-    "interface": "gradio",
-    "model": "ltx-2.5"
-  }
+  "id": "vast-video-model",
+  "name": "Video model on Vast.ai",
+  "protocol": "gradio_queue",
+  "hosting_mode": "vastai",
+  "api_endpoint": "start_generation",
+  "gradio_port": 7860,
+  "max_reference_images": 3,
+  "supports_start_frame": true
 }
 
-Use the model-creation shape above with this provider's UUID. Keep this provider
-inactive until its endpoint is reachable and the server-side worker adapter is
-configured. A temporary tunnel or notebook runtime may change its URL or stop;
-do not treat it as a production endpoint. Protect the service with authentication
-and restrict access to trusted callers.
+Configure `VAST_API_KEY` and either `VAST_TEMPLATE_HASH_ID` or
+`VAST_DOCKER_IMAGE` on the server. The selected template/image must launch a
+Gradio service on port 7860. Set `VAST_GPU_QUERY` to a JSON offer filter and
+`MEDIA_PUBLIC_BASE_URL` to the public API origin when generation uses reference
+images. Workers are destroyed after their assigned contiguous scene batch.
 
-To edit a record, use the row's Edit action. To switch the active catalog entry,
-edit its Enabled flag. This flag only changes provider catalog metadata until the
-generation worker supports provider selection; it does not switch live traffic
-in the current application.
+The admin can change a Gradio URL in the associated Provider record. Providers
+are per model by default; set `provider_key` to intentionally share a provider
+endpoint among multiple models.
